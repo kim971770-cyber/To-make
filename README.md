@@ -22,10 +22,10 @@ Claude 앱에서 내 안드로이드 기기를 조작하게 해 주는 앱입니
 Claude 앱은 인터넷 주소로만 폰에 닿을 수 있어서, 둘 사이를 잇는 작은 서버가 필요합니다. 화면 내용을 저장하지 않고 전달만 합니다.
 
 1. [Cloudflare 대시보드](https://dash.cloudflare.com) → **Workers & Pages** → **Create** → 저장소 가져오기(Import a repository)
-2. 이 저장소를 고르고 이름은 `phone-eye-relay`, 루트 디렉터리는 `phone_eye/relay`, 배포 명령은 `npx wrangler deploy` 로 둡니다. 이 코드가 아직 `main` 에 없으면 프로덕션 브랜치를 코드가 있는 브랜치로 고릅니다.
+2. 이 저장소(`To-make`)를 고르고 이름은 `phone-eye-relay`, 루트 디렉터리는 `relay`, 배포 명령은 `npx wrangler deploy` 로 둡니다. 브랜치는 `main` 입니다.
 3. 배포가 끝나면 나오는 `https://phone-eye-relay.….workers.dev` 주소를 복사합니다. 브라우저로 열어 `phone-eye relay is running` 이 보이면 됩니다.
 
-컴퓨터가 있으면 `cd phone_eye/relay && npm install && npx wrangler login && npm run deploy` 도 됩니다.
+컴퓨터가 있으면 `cd relay && npm install && npx wrangler login && npm run deploy` 도 됩니다.
 
 ### 2. 앱 설치
 
