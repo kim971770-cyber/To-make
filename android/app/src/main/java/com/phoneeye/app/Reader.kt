@@ -11,7 +11,7 @@ class Element(val id: Int, val node: AccessibilityNodeInfo, val kind: String, va
     override fun toString() = "[$id] $kind \"$label\" (${area.x},${area.y} ${area.w}x${area.h})"
 }
 
-class Snapshot(val space: Space, val pkg: String?, val elements: List<Element>, val keyboard: Boolean, val cut: Boolean) {
+class Snapshot(val space: Space, val pkg: String?, val elements: List<Element>, val keyboard: Boolean, val cut: Boolean, val missed: Boolean) {
     fun at(x: Int, y: Int): Element? = elements.filter { it.area.contains(x, y) }.minByOrNull { it.area.w * it.area.h }
     fun signature() = elements.joinToString("|") { "${it.kind}${it.label}${it.area}" }.hashCode()
 }
@@ -34,6 +34,7 @@ class Reader(private val service: EyeService) {
         val seen = HashMap<String, Int>()
         var keyboard = false
         var cut = false
+        var missed = false
 
         fun label(n: AccessibilityNodeInfo): String {
             val own = own(n)
@@ -72,7 +73,11 @@ class Reader(private val service: EyeService) {
                 known.remove(id); known[id] = e
                 out += e
             }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { visit(it, depth + 1, covered, touch || insideTouch) }
+            for (i in 0 until n.childCount) {
+                // A busy app may fail to answer in time; a button must not go missing without a word.
+                val c = n.getChild(i) ?: n.getChild(i)
+                if (c == null) missed = true else visit(c, depth + 1, covered, touch || insideTouch)
+            }
         }
 
         for (w in service.windows.sortedByDescending { it.layer }) {
@@ -88,7 +93,7 @@ class Reader(private val service: EyeService) {
         }
         while (known.size > 3000) known.remove(known.keys.first())
         if (ids.size > 6000) ids.values.retainAll(known.keys)
-        return Snapshot(space, front(), out, keyboard, cut)
+        return Snapshot(space, front(), out, keyboard, cut, missed)
     }
 
     /** The same thing on the screen as it is now, or null when it is gone or says something else. */

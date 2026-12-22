@@ -23,6 +23,7 @@ sealed interface Do {
 class Rule(val name: String, val on: When, val steps: List<Do>, val cooldownMs: Long, val maxTimes: Int) {
     var runs = 0
     var lastRun = Long.MIN_VALUE / 2
+    var startedAt = Long.MIN_VALUE / 2
     var bestScore = 0.0
 }
 
@@ -146,8 +147,12 @@ class RuleLoop(
         if (stopWhen != null && check(stopWhen, f, null, found, seen) != null) return stop("끝낼 조건이 됨")
         for (r in rules) {
             if (r.runs >= r.maxTimes || now() - r.lastRun < r.cooldownMs) continue
+            // The picture this rule already acted on says nothing about what its touch did.
+            // A still screen sends no new one, so stop insisting after a moment.
+            if (f.at <= r.startedAt && now() - r.lastRun < STALE && looks(r.on)) continue
             val at = check(r.on, f, r, found, seen) ?: continue
             r.runs++
+            r.startedAt = now()
             for (s in r.steps) {
                 if (ended != null) return
                 val refused = when (s) {
@@ -162,6 +167,13 @@ class RuleLoop(
             break
         }
         if (rules.all { it.runs >= it.maxTimes }) stop("모든 규칙을 정한 횟수만큼 실행함")
+    }
+
+    private fun looks(c: When): Boolean = when (c) {
+        is When.Always -> false
+        is When.All -> c.of.any(::looks)
+        is When.Not -> looks(c.of)
+        else -> true
     }
 
     private fun changes(c: When): List<When.Change> = when (c) {
@@ -192,7 +204,7 @@ class RuleLoop(
     fun report(): String = buildString {
         val ms = (if (ended != null) endedAt else now()) - startedAt
         append(if (ended == null) "실행 중" else "멈춤: $ended")
-        append(" · ${ms / 1000}초 · 초당 ${if (ms > 0) passes * 1000L / ms else 0}회 확인")
+        append(" · ${ms / 1000}초 · 초당 %.1f회 확인".format(if (ms > 0) passes * 1000.0 / ms else 0.0))
         for (r in rules) {
             append("\n- ${r.name}: ${r.runs}회 실행")
             if (r.bestScore > 0) append(", 그림 최고 일치 %.2f".format(r.bestScore))
@@ -202,5 +214,6 @@ class RuleLoop(
     companion object {
         private val HERE = Spot(-1, -1)
         const val TICK = 33L
+        const val STALE = 500L
     }
 }

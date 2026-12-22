@@ -42,8 +42,8 @@ class Tools(private val eye: EyeService) {
     // ---- showing the screen ----
 
     private fun show(note: String, args: JSONObject): JSONArray {
-        val s = eye.reader.snapshot()
-        if (Guard.hidden(s.pkg)) throw Refused(listOf(note, "금융·결제 앱이 앞에 있어 화면을 보여 드리지 않습니다. 사용자가 직접 해야 합니다.").filter { it.isNotEmpty() }.joinToString("\n"))
+        val s = screen()
+        if (Guard.hidden(s.pkg)) throw Refused(listOf(note, Guard.whyHidden(s.pkg)).filter { it.isNotEmpty() }.joinToString("\n"))
         val words = s.elements.count { it.label.isNotEmpty() }
         val wantsPicture = if (args.has("image")) args.getBoolean("image") else words < 6
         val f = if (wantsPicture || ScreenService.now != null) eye.picture() else null
@@ -55,11 +55,19 @@ class Tools(private val eye: EyeService) {
             for (e in s.elements) append("\n").append(e)
             if (s.elements.isEmpty()) append("\n(읽을 수 있는 요소가 없음. 그림의 좌표로 누르세요)")
             if (s.cut) append("\n(요소가 많아 일부만 표시)")
+            if (s.missed) append("\n(앱이 바빠 일부 요소를 읽지 못함. 찾는 것이 없으면 다시 보세요)")
             if (wantsPicture && f == null) append("\n(그림을 얻지 못함)")
         }
         val out = text(body)
         if (wantsPicture && f != null) out.put(picture(ScreenService.jpeg(f, 72)))
         return out
+    }
+
+    /** The screen, once the app in front can be told; an app that is just starting needs a moment. */
+    private fun screen(): Snapshot {
+        var s = eye.reader.snapshot()
+        until(3000) { if (s.pkg == null) s = eye.reader.snapshot(); s.pkg != null }
+        return s
     }
 
     private fun name(pkg: String?): String {
@@ -110,7 +118,7 @@ class Tools(private val eye: EyeService) {
     }
 
     private fun tap(a: JSONObject): String {
-        val now = eye.reader.snapshot()
+        val now = screen()
         val long = a.optBoolean("long_press")
         if (a.has("id") || a.has("text")) {
             val e = if (a.has("id")) {
@@ -160,7 +168,7 @@ class Tools(private val eye: EyeService) {
     }
 
     private fun swipe(a: JSONObject) {
-        val s = eye.reader.snapshot()
+        val s = screen()
         guard(s, "")
         val ms = a.optLong("duration_ms", 300).coerceIn(20, 5000)
         val p = when (val d = a.optString("direction")) {
@@ -180,7 +188,7 @@ class Tools(private val eye: EyeService) {
     }
 
     private fun type(a: JSONObject): String {
-        val s = eye.reader.snapshot()
+        val s = screen()
         val node = if (a.has("id")) (eye.reader.resolve(a.getInt("id"), s) ?: refuse("그 입력칸이 지금 화면에 없습니다.")).node
         else eye.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: refuse("선택된 입력칸이 없습니다. id 로 입력칸을 고르세요.")
         guard(s, "")
@@ -278,7 +286,7 @@ class Tools(private val eye: EyeService) {
 
     private fun replay(args: JSONObject): JSONArray {
         val s = recording()
-        if (Guard.hidden(eye.reader.front())) throw Refused("금융·결제 앱이 앞에 있어 보여 드리지 않습니다.")
+        eye.reader.front().let { if (Guard.hidden(it)) throw Refused(Guard.whyHidden(it)) }
         val ms = (args.optDouble("seconds", 6.0).coerceIn(0.5, 30.0) * 1000).toLong()
         val all = s.recent(ms)
         val picked = pickMoments(all, args.optInt("max_frames", 4).coerceIn(1, 6)) { a, b -> a.grid.diff(b.grid) }
@@ -294,7 +302,7 @@ class Tools(private val eye: EyeService) {
 
     private fun learn(a: JSONObject): JSONArray {
         val f = eye.picture() ?: throw Refused("그림을 얻지 못했습니다.")
-        if (Guard.hidden(eye.reader.front())) throw Refused("금융·결제 앱에서는 할 수 없습니다.")
+        eye.reader.front().let { if (Guard.hidden(it)) throw Refused(Guard.whyHidden(it)) }
         val area = Area(a.getInt("x"), a.getInt("y"), a.getInt("w"), a.getInt("h")).clip(f.w, f.h)
         val name = a.getString("name").trim()
         if (name.isEmpty()) throw Refused("이름이 비었습니다.")
@@ -315,8 +323,9 @@ class Tools(private val eye: EyeService) {
     @Synchronized private fun startRules(a: JSONObject): JSONArray {
         recording()
         if (rulesRunning()) throw Refused("이미 실행 중입니다. rules_stop 으로 먼저 멈추세요.")
-        val app = eye.reader.front()
-        guard(eye.reader.snapshot(), "")
+        val first = screen()
+        val app = first.pkg
+        guard(first, "")
         val parser = RuleParser(images.keys.toSet())
         val l = try {
             RuleLoop(parser.rules(a.getJSONArray("rules")), a.optJSONObject("stop_when")?.let(parser::condition),
@@ -340,12 +349,12 @@ class Tools(private val eye: EyeService) {
             if (!eye.getSystemService(PowerManager::class.java).isInteractive) return "화면이 꺼짐"
             ScreenService.lastCommand = t
             val front = eye.reader.front()
-            return if (front != app) "다른 앱이 앞으로 나옴: ${name(front)}" else null
+            return if (front != null && front != app) "다른 앱이 앞으로 나옴: ${name(front)}" else null
         }
 
         /** Every touch is checked against the live screen, so a payment sheet cannot be hit by a rule. */
         private fun check(x: Int, y: Int): Pair<Snapshot, String?> {
-            val s = eye.reader.snapshot()
+            val s = screen()
             val why = when {
                 s.pkg != app -> "다른 앱이 앞으로 나옴: ${name(s.pkg)}"
                 x !in 0 until s.space.w || y !in 0 until s.space.h -> "($x,$y)은(는) 화면 밖"

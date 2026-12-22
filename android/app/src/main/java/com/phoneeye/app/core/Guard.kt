@@ -11,6 +11,7 @@ object Guard {
     )
     private val consentApps = listOf("permissioncontroller", "packageinstaller")
     private const val STORE = "com.android.vending"
+    const val UNKNOWN = "어떤 앱이 앞에 있는지 확인하지 못해 멈췄습니다. 앱이 켜지는 중일 수 있으니 잠시 뒤 다시 하세요."
     const val SELF = "com.phoneeye.app"
 
     private val pay = Regex(
@@ -18,15 +19,19 @@ object Guard {
     )
     private val storePay = Regex("[₩$€¥]\\s?\\d|\\d원|구독|(?i)subscribe|1-tap")
 
-    fun hidden(pkg: String?) = pkg != null && moneyApps.any { pkg.contains(it, ignoreCase = true) }
+    /** An app that cannot be identified is treated like one that must not be shown. */
+    fun hidden(pkg: String?) = pkg == null || moneyApps.any { pkg.contains(it, ignoreCase = true) }
+
+    fun whyHidden(pkg: String?) = if (pkg == null) UNKNOWN else "금융·결제 앱이 앞에 있어 보여 드리지 않습니다. 사용자가 직접 해야 합니다."
 
     /** Null when touching is fine. [label] is what the target says, or null when nothing readable is there. */
     fun refuse(pkg: String?, label: String?): String? = when {
-        pkg == null -> null
+        pkg == null -> UNKNOWN
         hidden(pkg) -> "금융·결제 앱은 다루지 않습니다. 사용자가 직접 해야 합니다."
         pkg == SELF -> "Phone Eye 앱 설정은 사용자가 직접 바꿔야 합니다."
         consentApps.any { it in pkg } -> "권한 허용이나 앱 설치 확인은 사용자가 직접 눌러야 합니다."
-        pkg == STORE && label == null -> "Play 스토어에서는 무엇인지 읽을 수 없는 곳을 누르지 않습니다."
+        // Android hides consent buttons such as "Start recording" from accessibility on purpose.
+        (pkg == STORE || pkg == "com.android.systemui") && label == null -> "Play 스토어와 시스템 창에서는 무엇인지 읽을 수 없는 곳을 누르지 않습니다."
         label != null && (pay.containsMatchIn(label) || pkg == STORE && storePay.containsMatchIn(label)) && label.length <= 60 ->
             "결제로 이어질 수 있는 버튼('$label')이라 누르지 않았습니다. 사용자가 직접 눌러야 합니다."
         else -> null

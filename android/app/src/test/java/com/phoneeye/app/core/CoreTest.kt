@@ -106,9 +106,17 @@ class CoreTest {
         l.pass(Canvas().frame()); assertEquals(emptyList<String>(), hands.log)
         l.pass(Canvas().coin(300, 300).frame()); l.pass(Canvas().coin(500, 300).frame())
         assertEquals(listOf("tap 332,337"), hands.log)
-        t += 100; l.pass(Canvas().coin(500, 300).frame())
+        t += 100; l.pass(Canvas().coin(500, 300).frame(at = 50))
         assertEquals("tap 532,337", hands.log.last())
         assertTrue(l.report().contains("2회"))
+    }
+
+    @Test fun doesNotActTwiceOnTheSamePicture() {
+        val l = loop("""[{"when":{"type":"image","name":"coin"},"do":[{"type":"tap_match"}],"cooldown_ms":0}]""")
+        t = 1000; val old = Canvas().coin(300, 300).frame(at = 990)
+        l.pass(old); t += 100; l.pass(old); assertEquals(1, hands.log.size)
+        l.pass(Canvas().coin(500, 300).frame(at = 1090)); assertEquals(2, hands.log.size)
+        t += 600; l.pass(old); assertEquals(3, hands.log.size) // still screen: try again after a while
     }
 
     @Test fun firstRuleWinsAndNotAllCombine() {
@@ -116,8 +124,8 @@ class CoreTest {
           {"when":{"type":"all","of":[{"type":"color","x":10,"y":10,"color":"#ff0000"},{"type":"not","of":{"type":"image","name":"coin"}}]},"do":[{"type":"tap","x":1,"y":1}],"cooldown_ms":0},
           {"when":{"type":"always"},"do":[{"type":"tap","x":2,"y":2}],"cooldown_ms":0}]""")
         l.pass(Canvas().box(0, 0, 20, 20, 0xff0000).frame())
-        l.pass(Canvas().box(0, 0, 20, 20, 0xff0000).coin(400, 400).frame())
-        l.pass(Canvas().frame())
+        l.pass(Canvas().box(0, 0, 20, 20, 0xff0000).coin(400, 400).frame(at = 1))
+        l.pass(Canvas().frame(at = 2))
         assertEquals(listOf("tap 1,1", "tap 2,2", "tap 2,2"), hands.log)
     }
 
@@ -154,6 +162,7 @@ class CoreTest {
         assertNotNull(Guard.refuse("com.android.vending", "1탭 구매")); assertNotNull(Guard.refuse("com.android.vending", "₩1,200"))
         assertNotNull(Guard.refuse("com.android.vending", null)); assertNotNull(Guard.refuse("com.kakaobank.channel", "확인"))
         assertNotNull(Guard.refuse("com.google.android.permissioncontroller", "허용")); assertNotNull(Guard.refuse(Guard.SELF, "시작"))
+        assertNotNull(Guard.refuse("com.android.systemui", null)); assertNotNull(Guard.refuse(null, "확인")); assertTrue(Guard.hidden(null))
         assertNull(Guard.refuse("com.shop", "구매내역")); assertNull(Guard.refuse("com.google.android.youtube", "구독"))
         assertNull(Guard.refuse("com.game", null)); assertNull(Guard.refuse("com.android.vending", "설치"))
         assertNull(Guard.refuse("com.game", "Play"))

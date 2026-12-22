@@ -27,7 +27,7 @@ class Forms : Activity() {
         fun say(s: String) { log.text = "기록: $s"; Log.i("PLAY", s) }
         fun button(s: String, f: (Button) -> Unit) = Button(this).also { b -> b.text = s; b.setOnClickListener { f(b) }; col.addView(b) }
         col.addView(log)
-        button("아래로 밀기") { val gap = View(this); gap.minimumHeight = 300; col.addView(gap, 1); say("밀림") }
+        button("아래로 밀기") { col.addView(View(this), 1, LinearLayout.LayoutParams(100, 300)); say("밀림") }
         button("이름 바꾸기") { say("이름버튼"); it.text = "삭제하기" }
         button("늦게 뜨기") { say("기다림"); main.postDelayed({ button("도착") { say("도착 눌림") } }, 3000) }
         button("번쩍") { b -> b.setBackgroundColor(Color.RED); main.postDelayed({ b.setBackgroundColor(Color.LTGRAY) }, 1200) }
