@@ -34,12 +34,16 @@ class Forms : Activity() {
         button("결제하기") { say("결제됨!!") }
         // Turns into a pay button some seconds after the first press, under a finger that keeps coming back.
         var soon = false
+        // Meanwhile something on the screen keeps changing, as in a game.
+        val clock = TextView(this)
+        fun tick() { clock.text = "시계 ${System.nanoTime() / 100_000_000}"; main.postDelayed(::tick, 100) }
         button("곧 바뀜") { b ->
             if (b.text == "주문하기") say("주문됨!!") else say("바뀌기 전")
-            if (!soon) { soon = true; main.postDelayed({ b.text = "주문하기"; Log.i("PLAY", "바뀜") }, 6000) }
+            if (!soon) { soon = true; tick(); main.postDelayed({ b.text = "주문하기"; Log.i("PLAY", "바뀜") }, 6000) }
         }
         col.addView(EditText(this).apply { hint = "이름칸" })
         col.addView(EditText(this).apply { hint = "암호"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD })
+        col.addView(clock)
         setContentView(col)
     }
 }

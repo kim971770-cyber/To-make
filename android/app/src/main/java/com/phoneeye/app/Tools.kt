@@ -356,6 +356,11 @@ class Tools(private val eye: EyeService) {
         @Volatile private var touched = 0L
         private var waited = 0L
         private var atOnce = 0
+        @Volatile private var looks = 0
+        @Volatile private var looking = 0L
+        private val began = SystemClock.uptimeMillis()
+        private val windowsBefore = eye.windowEvents
+        private val contentsBefore = eye.contentEvents
         private var closed = false
         @Volatile private var refused: String? = null
         private var landed = 0
@@ -363,7 +368,8 @@ class Tools(private val eye: EyeService) {
         private val droppedBefore = eye.fingers.dropped
 
         fun report(): String = synchronized(landings) {
-            if (landed == 0) "" else "\n손가락: 새로 댐 ${landed}회 (바로 ${atOnce}회, 나머지는 검사를 평균 ${if (landed > atOnce) waited / (landed - atOnce) else 0}ms, 최대 ${slowest}ms 기다림), 끊김 ${eye.fingers.dropped - droppedBefore}회"
+            if (landed == 0) "" else "\n손가락: 새로 댐 ${landed}회 (바로 ${atOnce}회, 나머지는 검사를 평균 ${if (landed > atOnce) waited / (landed - atOnce) else 0}ms, 최대 ${slowest}ms 기다림), 끊김 ${eye.fingers.dropped - droppedBefore}회" +
+                "\n미리 보기: ${looks}회 (평균 ${if (looks > 0) looking / looks else 0}ms), 화면 바뀜 신호: 창 ${eye.windowEvents - windowsBefore}회, 내용 초당 ${(eye.contentEvents - contentsBefore) * 1000L / (SystemClock.uptimeMillis() - began).coerceAtLeast(1)}회"
         }
 
         override fun mustStop(): String? {
@@ -387,21 +393,22 @@ class Tools(private val eye: EyeService) {
         }
 
         private fun touchedAt() = maxOf(touched, eye.fingers.touched)
-        private fun prepared() = ready.get(SystemClock.uptimeMillis(), eye.events, touchedAt())
+        private fun prepared() = ready.get(SystemClock.uptimeMillis(), eye.windowEvents, eye.contentEvents, touchedAt())
 
         /** The look ahead that has just finished or only needs a moment, which is quicker than a new one. */
         private fun almost(): Snapshot? {
-            val ms = ready.soon(SystemClock.uptimeMillis(), eye.events, touchedAt()) ?: return null
+            val ms = ready.soon(SystemClock.uptimeMillis(), eye.windowEvents, eye.contentEvents, touchedAt()) ?: return null
             if (ms > 0) Thread.sleep(ms)
             return prepared()
         }
 
         /** Looks at the screen between touches, so that the next finger can go down without waiting. */
         private fun prepare() {
-            val t = SystemClock.uptimeMillis(); val events = eye.events
-            if (!ready.due(t, events, touchedAt())) return
+            val t = SystemClock.uptimeMillis(); val w = eye.windowEvents; val c = eye.contentEvents
+            if (!ready.due(t, w, c, touchedAt())) return
             // A failed look only means that the next finger has to wait for its own.
-            runCatching { eye.reader.snapshot() }.getOrNull()?.let { ready.put(t, events, it) }
+            runCatching { eye.reader.snapshot() }.getOrNull()?.let { ready.put(t, w, c, it) }
+            looks++; looking += SystemClock.uptimeMillis() - t
         }
 
         override fun tap(x: Int, y: Int): String? {

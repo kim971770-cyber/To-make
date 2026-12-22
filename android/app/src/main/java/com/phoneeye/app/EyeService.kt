@@ -25,22 +25,26 @@ class EyeService : AccessibilityService() {
     val reader = Reader(this)
     private lateinit var link: Link
     private lateinit var tools: Tools
+    private lateinit var edge: Edge
     private lateinit var callbacks: HandlerThread
     lateinit var fingers: Fingers; private set
     private val work = Executors.newSingleThreadExecutor()
     private val side = Executors.newCachedThreadPool()
     @Volatile private var frontHidden = false
     @Volatile var lastEvent = 0L; private set
-    /** Counts everything the system reported about windows and their contents. */
-    @Volatile var events = 0; private set
+    /** How often the system reported new or changed windows, and changed contents. */
+    @Volatile var windowEvents = 0; private set
+    @Volatile var contentEvents = 0; private set
 
     override fun onServiceConnected() {
         callbacks = HandlerThread("callbacks").apply { start() }
         fingers = Fingers(this, Handler(callbacks.looper))
         tools = Tools(this)
+        edge = Edge(this) { tools.rulesRunning() }
         link = Link(Prefs(this)) { tool, args, reply ->
             // Stopping the reflex loop must never queue behind a slow action or a waiting status.
             (if (tool.startsWith("rules_")) side else work).execute {
+                edge.show()
                 val (content, isError) = try {
                     tools.run(tool, args) to false
                 } catch (e: Refused) {
@@ -61,12 +65,12 @@ class EyeService : AccessibilityService() {
     }
 
     fun connectionChanged() {
-        if (Prefs(this).on) link.start() else { tools.stopRules("사용자가 연결을 끔"); link.stop() }
+        if (Prefs(this).on) link.start() else { tools.stopRules("사용자가 연결을 끔"); link.stop(); edge.close() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         lastEvent = SystemClock.uptimeMillis()
-        events++
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) contentEvents++ else windowEvents++
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) frontHidden = Guard.hidden(reader.front())
     }
 
@@ -85,6 +89,7 @@ class EyeService : AccessibilityService() {
         now = null
         if (::link.isInitialized) {
             tools.stopRules("접근성 권한이 꺼짐")
+            edge.close()
             link.stop()
             getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
             callbacks.quitSafely()

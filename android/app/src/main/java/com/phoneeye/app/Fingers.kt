@@ -6,6 +6,7 @@ import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.graphics.Path
 import android.os.Handler
 import android.os.SystemClock
+import android.util.Log
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -101,7 +102,9 @@ class Fingers(private val service: AccessibilityService, private val callbacks: 
             override fun onCompleted(d: GestureDescription?) { ok = true; done.countDown() }
             override fun onCancelled(d: GestureDescription?) { done.countDown() }
         }, callbacks)
-        return sent && done.await(PIECE + 2000, TimeUnit.MILLISECONDS) && ok
+        val answered = sent && done.await(PIECE + 2000, TimeUnit.MILLISECONDS)
+        if (!ok) Log.w("PhoneEye", "fingers dropped: " + if (!sent) "not accepted" else if (!answered) "no answer" else "cancelled")
+        return ok
     }
 
     companion object {
