@@ -373,6 +373,18 @@ class Tools(private val eye: EyeService) {
             return why ?: attempt { line(s.space, x1, y1, x2, y2, ms) }
         }
 
+        override fun hold(finger: String, x: Int, y: Int, ms: Long): String? {
+            val space = Space.of(eye)
+            if (x !in 0 until space.w || y !in 0 until space.h) return "($x,$y)은(는) 화면 밖"
+            // Where a finger lands decides what it presses; dragging it on presses nothing new.
+            if (!eye.fingers.isDown(finger)) check(x, y).second?.let { return it }
+            eye.fingers.hold(finger, space.realX(x), space.realY(y), ms)
+            return null
+        }
+
+        override fun release(finger: String) = eye.fingers.release(finger)
+        override fun releaseAll() = eye.fingers.releaseAll()
+
         private fun attempt(block: () -> Unit): String? = try { block(); null } catch (e: Refused) { e.message }
     }
 

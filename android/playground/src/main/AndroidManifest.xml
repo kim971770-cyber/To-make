@@ -7,5 +7,8 @@
         <activity android:name=".Game" android:exported="true" android:label="CoinGame" android:taskAffinity="com.phoneeye.game">
             <intent-filter><action android:name="android.intent.action.MAIN" /></intent-filter>
         </activity>
+        <activity android:name=".Drive" android:exported="true" android:label="DriveGame" android:taskAffinity="com.phoneeye.drive">
+            <intent-filter><action android:name="android.intent.action.MAIN" /></intent-filter>
+        </activity>
     </application>
 </manifest>

@@ -26,6 +26,7 @@ class EyeService : AccessibilityService() {
     private lateinit var link: Link
     private lateinit var tools: Tools
     private lateinit var callbacks: HandlerThread
+    lateinit var fingers: Fingers; private set
     private val work = Executors.newSingleThreadExecutor()
     private val side = Executors.newCachedThreadPool()
     @Volatile private var frontHidden = false
@@ -33,6 +34,7 @@ class EyeService : AccessibilityService() {
 
     override fun onServiceConnected() {
         callbacks = HandlerThread("callbacks").apply { start() }
+        fingers = Fingers(this, Handler(callbacks.looper))
         tools = Tools(this)
         link = Link(Prefs(this)) { tool, args, reply ->
             // Stopping the reflex loop must never queue behind a slow action or a waiting status.
@@ -90,6 +92,7 @@ class EyeService : AccessibilityService() {
 
     /** One finger along a line, in real pixels. False when Android cancelled it. */
     fun finger(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
+        if (fingers.busy) return fingers.line(x1, y1, x2, y2, ms) // a gesture of its own would lift the held ones
         val path = Path().apply { moveTo(x1, y1); if (x1 != x2 || y1 != y2) lineTo(x2, y2) }
         val done = CountDownLatch(1)
         var ok = false

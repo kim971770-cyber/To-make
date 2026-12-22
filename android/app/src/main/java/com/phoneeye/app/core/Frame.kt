@@ -21,7 +21,8 @@ data class Area(val x: Int, val y: Int, val w: Int, val h: Int) {
     fun contains(px: Int, py: Int) = px in x until x + w && py in y until y + h
 }
 
-data class Spot(val x: Int, val y: Int, val score: Double = 1.0)
+/** [mx],[my]: the middle of everything that matched, which need not be a matching point itself. */
+data class Spot(val x: Int, val y: Int, val score: Double = 1.0, val mx: Int = x, val my: Int = y)
 
 /** Coarse brightness map of an area; cheap to keep and compare. */
 class Grid private constructor(private val w: Int, private val h: Int, private val cells: IntArray) {
@@ -70,22 +71,23 @@ object Pixels {
             abs(f.g(x, y) - (rgb shr 8 and 255)) <= tolerance &&
             abs(f.b(x, y) - (rgb and 255)) <= tolerance
 
-    /** Finds enough of a color in an area and returns a point that really has it, near the middle of it. */
-    fun colorArea(f: Frame, area: Area, rgb: Int, tolerance: Int, minRatio: Double): Spot? {
+    /** Finds enough of one or more colors in an area and returns a point that really has one, near the middle of them. */
+    fun colorArea(f: Frame, area: Area, rgb: IntArray, tolerance: Int, minRatio: Double): Spot? {
         val a = area.clip(f.w, f.h)
+        fun hit(x: Int, y: Int) = rgb.any { near(f, x, y, it, tolerance) }
         var hits = 0; var n = 0; var sx = 0L; var sy = 0L
         for (y in a.y until a.y + a.h step 2) for (x in a.x until a.x + a.w step 2) {
             n++
-            if (near(f, x, y, rgb, tolerance)) { hits++; sx += x; sy += y }
+            if (hit(x, y)) { hits++; sx += x; sy += y }
         }
         if (n == 0 || hits == 0 || hits.toDouble() / n < minRatio) return null
         val cx = (sx / hits).toInt(); val cy = (sy / hits).toInt()
-        var best = Spot(cx, cy); var far = Int.MAX_VALUE
+        var bx = cx; var by = cy; var far = Int.MAX_VALUE
         for (y in a.y until a.y + a.h step 2) for (x in a.x until a.x + a.w step 2) {
             val d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
-            if (d < far && near(f, x, y, rgb, tolerance)) { far = d; best = Spot(x, y, hits.toDouble() / n) }
+            if (d < far && hit(x, y)) { far = d; bx = x; by = y }
         }
-        return best
+        return Spot(bx, by, hits.toDouble() / n, cx, cy)
     }
 }
 

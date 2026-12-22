@@ -75,9 +75,9 @@ class CoreTest {
     @Test fun colorAreaReturnsAPointOfThatColor() {
         // Two blobs: their average lies between them, on neither.
         val f = Canvas().box(100, 100, 40, 40, 0xff0000).box(400, 100, 60, 40, 0xff0000).frame()
-        val s = Pixels.colorArea(f, Area(0, 0, 600, 300), 0xff0000, 20, 0.01)!!
+        val s = Pixels.colorArea(f, Area(0, 0, 600, 300), intArrayOf(0x0000ff, 0xff0000), 20, 0.01)!!
         assertTrue(Pixels.near(f, s.x, s.y, 0xff0000, 20))
-        assertNull(Pixels.colorArea(f, Area(0, 0, 600, 300), 0x00ff00, 20, 0.0))
+        assertNull(Pixels.colorArea(f, Area(0, 0, 600, 300), intArrayOf(0x00ff00), 20, 0.0))
     }
 
     @Test fun momentsKeepTheFlash() {
@@ -91,6 +91,9 @@ class CoreTest {
         val log = ArrayList<String>(); var stop: String? = null; var refuse: String? = null
         override fun tap(x: Int, y: Int): String? { log += "tap $x,$y"; return refuse }
         override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): String? { log += "swipe"; return refuse }
+        override fun hold(finger: String, x: Int, y: Int, ms: Long): String? { log += "hold $finger $x,$y"; return refuse }
+        override fun release(finger: String) { log += "release $finger" }
+        override fun releaseAll() { log += "release all" }
         override fun mustStop() = stop
     }
     private var t = 0L
@@ -140,13 +143,29 @@ class CoreTest {
     @Test fun everyWayOfStopping() {
         val always = """[{"when":{"type":"always"},"do":[{"type":"tap","x":1,"y":1}],"cooldown_ms":0,"max_times":3}]"""
         val f = Canvas().frame()
-        loop(always).let { it.run { f }; assertTrue(it.ended!!.contains("횟수")); assertEquals(3, hands.log.size) }
+        loop(always).let { it.run { f }; assertTrue(it.ended!!.contains("횟수")); assertEquals(3, hands.log.count { it.startsWith("tap") }) }
         val many = always.replace("3}", "99999}")
         loop(many, maxMs = 1000).let { it.run { f }; assertTrue(it.ended!!.contains("시간")) }
         loop(many).let { it.run { null }; assertTrue(it.ended!!.contains("녹화")) }
         loop(many, """{"type":"image","name":"coin"}""").let { it.run { Canvas().coin(9, 9).frame() }; assertTrue(it.ended!!.contains("조건")) }
         hands.refuse = "거절"; loop(many).let { it.run { f }; assertEquals("거절", it.ended) }
-        hands.log.clear(); hands.stop = "다른 앱"; loop(many).let { it.run { f }; assertEquals("다른 앱", it.ended); assertEquals(0, hands.log.size) }
+        hands.log.clear(); hands.stop = "다른 앱"; loop(many).let { it.run { f }; assertEquals("다른 앱", it.ended); assertEquals(listOf("release all"), hands.log) }
+    }
+
+    @Test fun heldFingersFollowTheMatchTogether() {
+        val road = """{"type":"color_area","region":{"x":0,"y":100,"w":1000,"h":20},"colors":["#2040c0","#a07050"],"tolerance":20,"min_ratio":0.05}"""
+        val l = loop("""[
+          {"when":$road,"do":[{"type":"hold","finger":"steer","x_map":[300,700,100,200],"y":600}],"cooldown_ms":0},
+          {"when":{"type":"always"},"do":[{"type":"hold","finger":"steer","x":1,"y":600}],"cooldown_ms":0},
+          {"when":{"type":"color","x":900,"y":500,"color":"#ff0000"},"do":[{"type":"hold","finger":"drift","x":800,"y":600}],"cooldown_ms":0},
+          {"when":{"type":"always"},"do":[{"type":"release","finger":"drift"}],"cooldown_ms":0}]""")
+        fun at(x: Int, rgb: Int) = Canvas().box(x, 90, 200, 40, rgb)
+        l.pass(at(400, 0x2040c0).box(890, 490, 20, 20, 0xff0000).frame(at = 1))
+        assertEquals(listOf("hold steer 150,600", "hold drift 800,600"), hands.log)
+        hands.log.clear(); l.pass(at(800, 0xa07050).frame(at = 2))
+        assertEquals(listOf("hold steer 200,600", "release drift"), hands.log)
+        hands.log.clear(); l.pass(Canvas().frame(at = 3))
+        assertEquals(listOf("hold steer 1,600", "release drift"), hands.log)
     }
 
     @Test fun badRulesAreExplained() {
@@ -155,6 +174,8 @@ class CoreTest {
         assertTrue(msg("""[{"when":{"type":"always"},"do":[{"type":"tap_match"}]}]""").contains("tap_match"))
         assertTrue(msg("""[{"when":{"type":"color","x":1,"y":1,"color":"red"},"do":[{"type":"tap","x":1,"y":1}]}]""").contains("#RRGGBB"))
         assertTrue(msg("""[{"when":{"type":"always"},"do":[{"type":"tap","x":1}]}]""").startsWith("규칙1"))
+        assertTrue(msg("""[{"when":{"type":"always"},"do":[{"type":"hold","x":1,"y":1}]}]""").contains("finger"))
+        assertTrue(msg("""[{"when":{"type":"always"},"do":[{"type":"hold","finger":"a","x_map":[0,9,0,9],"y":1}]}]""").contains("x_map"))
     }
 
     @Test fun guardStopsMoneyButNotOrdinaryButtons() {

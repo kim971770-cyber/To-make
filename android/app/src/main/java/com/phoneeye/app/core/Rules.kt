@@ -2,11 +2,12 @@ package com.phoneeye.app.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 sealed interface When {
     data class Image(val name: String, val threshold: Double, val region: Area?) : When
     data class Color(val x: Int, val y: Int, val rgb: Int, val tolerance: Int) : When
-    data class ColorArea(val region: Area, val rgb: Int, val tolerance: Int, val minRatio: Double) : When
+    class ColorArea(val region: Area, val rgb: IntArray, val tolerance: Int, val minRatio: Double) : When
     data class Change(val region: Area, val minRatio: Double) : When
     data object Always : When
     data class All(val of: List<When>) : When
@@ -18,9 +19,21 @@ sealed interface Do {
     data class TapMatch(val dx: Int, val dy: Int) : Do
     data class Swipe(val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Long) : Do
     data class Wait(val ms: Long) : Do
+    /** Keeps a named finger down, at a place that may follow what the condition found. */
+    data class Hold(val finger: String, val x: Along, val y: Along, val ms: Long) : Do
+    data class Release(val finger: String) : Do
+}
+
+/** A fixed coordinate, or one that moves from [out1] to [out2] while the match moves from [in1] to [in2]. */
+class Along(private val in1: Double, private val in2: Double, private val out1: Double, private val out2: Double) {
+    constructor(fixed: Int) : this(0.0, 0.0, fixed.toDouble(), fixed.toDouble())
+    val follows get() = in1 != in2
+    fun at(v: Int): Int = (if (!follows) out1 else out1 + (out2 - out1) * ((v - in1) / (in2 - in1)).coerceIn(0.0, 1.0)).roundToInt()
 }
 
 class Rule(val name: String, val on: When, val steps: List<Do>, val cooldownMs: Long, val maxTimes: Int) {
+    /** Rules that only move held fingers take no time, so the rules after them get their turn too. */
+    val fingers: Set<String>? = if (steps.all { it is Do.Hold || it is Do.Release }) steps.map { if (it is Do.Hold) it.finger else (it as Do.Release).finger }.toSet() else null
     var runs = 0
     var lastRun = Long.MIN_VALUE / 2
     var startedAt = Long.MIN_VALUE / 2
@@ -40,6 +53,7 @@ class RuleParser(private val images: Set<String>) {
                 val steps = (0 until list.length()).map { action(list.getJSONObject(it)) }
                 if (steps.isEmpty()) bad("do 가 비었습니다")
                 if (steps.any { it is Do.TapMatch } && !locates(on)) bad("tap_match 는 image 나 color_area 조건과 함께 써야 합니다")
+                if (steps.any { it is Do.Hold && (it.x.follows || it.y.follows) } && !locates(on)) bad("x_map, y_map 은 image 나 color_area 조건과 함께 써야 합니다")
                 Rule(name, on, steps, o.optLong("cooldown_ms", 300).coerceAtLeast(0), o.optInt("max_times", Int.MAX_VALUE))
             } catch (e: Exception) {
                 throw IllegalArgumentException("$name: ${e.message}")
@@ -54,7 +68,7 @@ class RuleParser(private val images: Set<String>) {
             When.Image(name, o.optDouble("threshold", 0.85).coerceIn(0.5, 1.0), o.optJSONObject("region")?.let(::area))
         }
         "color" -> When.Color(o.getInt("x"), o.getInt("y"), rgb(o.getString("color")), o.optInt("tolerance", 30))
-        "color_area" -> When.ColorArea(area(o.getJSONObject("region")), rgb(o.getString("color")), o.optInt("tolerance", 30), o.optDouble("min_ratio", 0.02))
+        "color_area" -> When.ColorArea(area(o.getJSONObject("region")), colors(o), o.optInt("tolerance", 30), o.optDouble("min_ratio", 0.02))
         "change" -> When.Change(area(o.getJSONObject("region")), o.optDouble("min_ratio", 0.1))
         "always" -> When.Always
         "all" -> {
@@ -71,7 +85,23 @@ class RuleParser(private val images: Set<String>) {
         "tap_match" -> Do.TapMatch(o.optInt("dx"), o.optInt("dy"))
         "swipe" -> Do.Swipe(o.getInt("x1"), o.getInt("y1"), o.getInt("x2"), o.getInt("y2"), o.optLong("duration_ms", 150).coerceIn(20, 3000))
         "wait" -> Do.Wait(o.getLong("ms").coerceIn(0, 10_000))
+        "hold" -> Do.Hold(finger(o), along(o, "x"), along(o, "y"), o.optLong("ms", 700).coerceIn(50, 10_000))
+        "release" -> Do.Release(finger(o))
         else -> bad("모르는 동작: '$t'")
+    }
+
+    private fun finger(o: JSONObject) = o.optString("finger").trim().ifEmpty { bad("finger 에 손가락 이름을 쓰세요") }
+
+    private fun along(o: JSONObject, axis: String): Along {
+        val m = o.optJSONArray("${axis}_map") ?: return Along(o.getInt(axis))
+        if (m.length() != 4 || m.getDouble(0) == m.getDouble(1)) bad("${axis}_map 은 [찾은 곳 처음, 찾은 곳 끝, 손가락 처음, 손가락 끝] 입니다")
+        return Along(m.getDouble(0), m.getDouble(1), m.getDouble(2), m.getDouble(3))
+    }
+
+    private fun colors(o: JSONObject): IntArray {
+        val l = o.optJSONArray("colors") ?: return intArrayOf(rgb(o.getString("color")))
+        if (l.length() !in 1..8) bad("colors 는 1~8개여야 합니다")
+        return IntArray(l.length()) { rgb(l.getString(it)) }
     }
 
     private fun locates(c: When): Boolean = when (c) {
@@ -96,6 +126,10 @@ class RuleParser(private val images: Set<String>) {
 interface Hands {
     fun tap(x: Int, y: Int): String?
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): String?
+    /** Puts a named finger down or moves it, without waiting. It lifts by itself after [ms] unless called again. */
+    fun hold(finger: String, x: Int, y: Int, ms: Long): String?
+    fun release(finger: String)
+    fun releaseAll()
     /** Non-null when the loop must end now, for example because another app is in front. */
     fun mustStop(): String?
 }
@@ -129,6 +163,8 @@ class RuleLoop(
             }
         } catch (e: Exception) {
             stop("오류: ${e.message}")
+        } finally {
+            hands.releaseAll()
         }
     }
 
@@ -145,7 +181,9 @@ class RuleLoop(
             seen[c] = grids.put(c, g)?.diff(g) ?: 0.0
         }
         if (stopWhen != null && check(stopWhen, f, null, found, seen) != null) return stop("끝낼 조건이 됨")
+        val moved = HashSet<String>()
         for (r in rules) {
+            if (r.fingers != null && moved.containsAll(r.fingers)) continue
             if (r.runs >= r.maxTimes || now() - r.lastRun < r.cooldownMs) continue
             // The picture this rule already acted on says nothing about what its touch did.
             // A still screen sends no new one, so stop insisting after a moment.
@@ -160,11 +198,13 @@ class RuleLoop(
                     is Do.TapMatch -> hands.tap(at.x + s.dx, at.y + s.dy)
                     is Do.Swipe -> hands.swipe(s.x1, s.y1, s.x2, s.y2, s.ms)
                     is Do.Wait -> { sleep(s.ms); null }
+                    is Do.Hold -> if (moved.add(s.finger)) hands.hold(s.finger, s.x.at(at.mx), s.y.at(at.my), s.ms) else null
+                    is Do.Release -> { if (moved.add(s.finger)) hands.release(s.finger); null }
                 }
                 if (refused != null) return stop(refused)
             }
             r.lastRun = now()
-            break
+            if (r.fingers == null) break
         }
         if (rules.all { it.runs >= it.maxTimes }) stop("모든 규칙을 정한 횟수만큼 실행함")
     }
