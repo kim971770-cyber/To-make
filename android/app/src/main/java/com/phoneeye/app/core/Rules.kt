@@ -1,0 +1,206 @@
+package com.phoneeye.app.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+sealed interface When {
+    data class Image(val name: String, val threshold: Double, val region: Area?) : When
+    data class Color(val x: Int, val y: Int, val rgb: Int, val tolerance: Int) : When
+    data class ColorArea(val region: Area, val rgb: Int, val tolerance: Int, val minRatio: Double) : When
+    data class Change(val region: Area, val minRatio: Double) : When
+    data object Always : When
+    data class All(val of: List<When>) : When
+    data class Not(val of: When) : When
+}
+
+sealed interface Do {
+    data class Tap(val x: Int, val y: Int) : Do
+    data class TapMatch(val dx: Int, val dy: Int) : Do
+    data class Swipe(val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Long) : Do
+    data class Wait(val ms: Long) : Do
+}
+
+class Rule(val name: String, val on: When, val steps: List<Do>, val cooldownMs: Long, val maxTimes: Int) {
+    var runs = 0
+    var lastRun = Long.MIN_VALUE / 2
+    var bestScore = 0.0
+}
+
+/** Reads rules from JSON and explains what is wrong with them. */
+class RuleParser(private val images: Set<String>) {
+    fun rules(a: JSONArray): List<Rule> {
+        require(a.length() in 1..20) { "규칙은 1~20개여야 합니다." }
+        return (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            val name = o.optString("name").ifEmpty { "규칙${i + 1}" }
+            try {
+                val on = condition(o.optJSONObject("when") ?: bad("when 이 없습니다"))
+                val list = o.optJSONArray("do") ?: bad("do 가 없습니다")
+                val steps = (0 until list.length()).map { action(list.getJSONObject(it)) }
+                if (steps.isEmpty()) bad("do 가 비었습니다")
+                if (steps.any { it is Do.TapMatch } && !locates(on)) bad("tap_match 는 image 나 color_area 조건과 함께 써야 합니다")
+                Rule(name, on, steps, o.optLong("cooldown_ms", 300).coerceAtLeast(0), o.optInt("max_times", Int.MAX_VALUE))
+            } catch (e: Exception) {
+                throw IllegalArgumentException("$name: ${e.message}")
+            }
+        }
+    }
+
+    fun condition(o: JSONObject): When = when (val t = o.optString("type")) {
+        "image" -> {
+            val name = o.getString("name")
+            if (name !in images) bad("'$name' 그림을 배운 적이 없습니다. 아는 그림: ${images.joinToString().ifEmpty { "없음" }}")
+            When.Image(name, o.optDouble("threshold", 0.85).coerceIn(0.5, 1.0), o.optJSONObject("region")?.let(::area))
+        }
+        "color" -> When.Color(o.getInt("x"), o.getInt("y"), rgb(o.getString("color")), o.optInt("tolerance", 30))
+        "color_area" -> When.ColorArea(area(o.getJSONObject("region")), rgb(o.getString("color")), o.optInt("tolerance", 30), o.optDouble("min_ratio", 0.02))
+        "change" -> When.Change(area(o.getJSONObject("region")), o.optDouble("min_ratio", 0.1))
+        "always" -> When.Always
+        "all" -> {
+            val l = o.getJSONArray("of")
+            if (l.length() == 0) bad("all 이 비었습니다")
+            When.All((0 until l.length()).map { condition(l.getJSONObject(it)) })
+        }
+        "not" -> When.Not(condition(o.getJSONObject("of")))
+        else -> bad("모르는 조건: '$t'")
+    }
+
+    private fun action(o: JSONObject): Do = when (val t = o.optString("type")) {
+        "tap" -> Do.Tap(o.getInt("x"), o.getInt("y"))
+        "tap_match" -> Do.TapMatch(o.optInt("dx"), o.optInt("dy"))
+        "swipe" -> Do.Swipe(o.getInt("x1"), o.getInt("y1"), o.getInt("x2"), o.getInt("y2"), o.optLong("duration_ms", 150).coerceIn(20, 3000))
+        "wait" -> Do.Wait(o.getLong("ms").coerceIn(0, 10_000))
+        else -> bad("모르는 동작: '$t'")
+    }
+
+    private fun locates(c: When): Boolean = when (c) {
+        is When.Image, is When.ColorArea -> true
+        is When.All -> c.of.any(::locates)
+        else -> false
+    }
+
+    private fun area(o: JSONObject): Area {
+        val a = Area(o.getInt("x"), o.getInt("y"), o.getInt("w"), o.getInt("h"))
+        if (a.w <= 0 || a.h <= 0) bad("region 의 w, h 는 0보다 커야 합니다")
+        return a
+    }
+
+    private fun rgb(s: String): Int =
+        Regex("#?([0-9a-fA-F]{6})").matchEntire(s.trim())?.groupValues?.get(1)?.toInt(16) ?: bad("색은 #RRGGBB 로 쓰세요: '$s'")
+
+    private fun bad(m: String): Nothing = throw IllegalArgumentException(m)
+}
+
+/** What the loop may do to the screen. A returned text means refused, and ends the loop. */
+interface Hands {
+    fun tap(x: Int, y: Int): String?
+    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): String?
+    /** Non-null when the loop must end now, for example because another app is in front. */
+    fun mustStop(): String?
+}
+
+class RuleLoop(
+    val rules: List<Rule>,
+    private val stopWhen: When?,
+    private val maxMs: Long,
+    private val images: (String) -> Template?,
+    private val hands: Hands,
+    private val now: () -> Long,
+    private val sleep: (Long) -> Unit,
+) {
+    private val startedAt = now()
+    private var endedAt = 0L
+    private val grids = HashMap<When.Change, Grid>()
+    @Volatile var passes = 0; private set
+    @Volatile var ended: String? = null; private set
+
+    fun stop(why: String) {
+        synchronized(this) { if (ended == null) { endedAt = now(); ended = why } }
+    }
+
+    fun run(frames: () -> Frame?) {
+        try {
+            while (ended == null) {
+                val t = now()
+                val f = frames()
+                if (f == null) stop("화면 녹화가 꺼짐") else pass(f)
+                sleep((TICK - (now() - t)).coerceAtLeast(1))
+            }
+        } catch (e: Exception) {
+            stop("오류: ${e.message}")
+        }
+    }
+
+    fun pass(f: Frame) {
+        if (now() - startedAt >= maxMs) return stop("정한 시간이 끝남")
+        hands.mustStop()?.let { return stop(it) }
+        passes++
+        val found = HashMap<When, Spot?>()
+        // Every change condition compares with the previous pass, so all must see this frame.
+        val seen = HashMap<When.Change, Double>()
+        for (c in rules.flatMap { changes(it.on) } + (stopWhen?.let(::changes) ?: emptyList())) {
+            if (c in seen) continue
+            val g = Grid.of(f, c.region)
+            seen[c] = grids.put(c, g)?.diff(g) ?: 0.0
+        }
+        if (stopWhen != null && check(stopWhen, f, null, found, seen) != null) return stop("끝낼 조건이 됨")
+        for (r in rules) {
+            if (r.runs >= r.maxTimes || now() - r.lastRun < r.cooldownMs) continue
+            val at = check(r.on, f, r, found, seen) ?: continue
+            r.runs++
+            for (s in r.steps) {
+                if (ended != null) return
+                val refused = when (s) {
+                    is Do.Tap -> hands.tap(s.x, s.y)
+                    is Do.TapMatch -> hands.tap(at.x + s.dx, at.y + s.dy)
+                    is Do.Swipe -> hands.swipe(s.x1, s.y1, s.x2, s.y2, s.ms)
+                    is Do.Wait -> { sleep(s.ms); null }
+                }
+                if (refused != null) return stop(refused)
+            }
+            r.lastRun = now()
+            break
+        }
+        if (rules.all { it.runs >= it.maxTimes }) stop("모든 규칙을 정한 횟수만큼 실행함")
+    }
+
+    private fun changes(c: When): List<When.Change> = when (c) {
+        is When.Change -> listOf(c)
+        is When.All -> c.of.flatMap(::changes)
+        is When.Not -> changes(c.of)
+        else -> emptyList()
+    }
+
+    /** Null when the condition does not hold; otherwise where it holds. */
+    private fun check(c: When, f: Frame, r: Rule?, found: HashMap<When, Spot?>, seen: Map<When.Change, Double>): Spot? = when (c) {
+        is When.Always -> HERE
+        is When.Color -> if (f.has(c.x, c.y) && Pixels.near(f, c.x, c.y, c.rgb, c.tolerance)) Spot(c.x, c.y) else null
+        is When.ColorArea -> found.getOrPut(c) { Pixels.colorArea(f, c.region, c.rgb, c.tolerance, c.minRatio) }
+        is When.Change -> if (seen.getValue(c) >= c.minRatio) HERE else null
+        is When.Image -> {
+            val s = found.getOrPut(c) { images(c.name)?.find(f, c.region ?: Area(0, 0, f.w, f.h)) }
+            if (s != null && r != null && s.score > r.bestScore) r.bestScore = s.score
+            s?.takeIf { it.score >= c.threshold }
+        }
+        is When.Not -> if (check(c.of, f, null, found, seen) == null) HERE else null
+        is When.All -> {
+            val spots = c.of.map { check(it, f, r, found, seen) }
+            if (spots.any { it == null }) null else spots.firstOrNull { it !== HERE } ?: HERE
+        }
+    }
+
+    fun report(): String = buildString {
+        val ms = (if (ended != null) endedAt else now()) - startedAt
+        append(if (ended == null) "실행 중" else "멈춤: $ended")
+        append(" · ${ms / 1000}초 · 초당 ${if (ms > 0) passes * 1000L / ms else 0}회 확인")
+        for (r in rules) {
+            append("\n- ${r.name}: ${r.runs}회 실행")
+            if (r.bestScore > 0) append(", 그림 최고 일치 %.2f".format(r.bestScore))
+        }
+    }
+
+    companion object {
+        private val HERE = Spot(-1, -1)
+        const val TICK = 33L
+    }
+}

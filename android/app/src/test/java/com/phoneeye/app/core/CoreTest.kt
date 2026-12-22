@@ -1,0 +1,170 @@
+package com.phoneeye.app.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.random.Random
+
+class Canvas(val w: Int = 1280, val h: Int = 800, noise: Int = 0) {
+    val px = ByteArray(w * h * 4)
+    init {
+        val r = Random(1)
+        for (y in 0 until h) for (x in 0 until w) {
+            val v = 60 + x * 80 / w + y * 40 / h + if (noise > 0) r.nextInt(-noise, noise + 1) else 0
+            set(x, y, v, v, v)
+        }
+    }
+    fun set(x: Int, y: Int, r: Int, g: Int, b: Int) {
+        val i = (y * w + x) * 4
+        px[i] = r.toByte(); px[i + 1] = g.toByte(); px[i + 2] = b.toByte(); px[i + 3] = -1
+    }
+    fun box(x: Int, y: Int, w: Int, h: Int, rgb: Int) = apply {
+        for (py in y until y + h) for (px in x until x + w) set(px, py, rgb shr 16 and 255, rgb shr 8 and 255, rgb and 255)
+    }
+    /** A coin-like icon with an off-centre mark; dim makes the greyed-out version. */
+    fun coin(x: Int, y: Int, size: Int = 64, dim: Boolean = false) = apply {
+        for (dy in 0 until size) for (dx in 0 until size) {
+            val cx = dx - size / 2; val cy = dy - size / 2
+            if (cx * cx + cy * cy > size * size / 4) continue
+            val mark = dx in size / 3..size / 2 && dy in size / 5..size * 3 / 4
+            val v = (if (mark) 30 else 230).let { if (dim) 60 + it / 5 else it }
+            set(x + dx, y + dy, v, v, if (mark) 10 else v / 4)
+        }
+    }
+    fun frame(at: Long = 0) = Frame(w, h, px.copyOf(), at)
+}
+
+class CoreTest {
+    @Test fun gridSeesSmallPopupsAndIgnoresNoise() {
+        val a = Grid.of(Canvas(noise = 3).frame())
+        assertEquals(0.0, a.diff(Grid.of(Canvas().frame())), 0.0)
+        assertTrue(a.diff(Grid.of(Canvas(noise = 3).box(500, 700, 280, 50, 0x202020).frame())) > 0.005)
+        assertEquals(1.0, a.diff(Grid.of(Canvas(800, 1280).frame())), 0.0)
+    }
+
+    @Test fun movedOnlyWhereItChanged() {
+        val a = Canvas().coin(600, 400).frame(); val b = Canvas().coin(600, 520).frame()
+        assertTrue(Pixels.movedAt(a, b, 632, 432))
+        assertFalse(Pixels.movedAt(a, b, 100, 100))
+        assertFalse(Pixels.movedAt(a, a, 0, 0))
+    }
+
+    @Test fun templateIsFoundWhereItMoved() {
+        // Cropped inside the round icon, as the tool asks: its corners would show the old background.
+        for (size in listOf(36, 48, 64, 120)) {
+            val cut = size / 6
+            val t = Template.cut(Canvas(noise = 4).coin(200, 200, size).frame(), Area(200 + cut, 200 + cut, size - 2 * cut, size - 2 * cut))
+            for ((x, y) in listOf(0 to 0, 733 to 411, 1280 - size to 800 - size)) {
+                val s = t.find(Canvas(noise = 4).coin(x, y, size).frame())!!
+                assertTrue("size $size score ${s.score}", s.score >= 0.85)
+                assertEquals(x + size / 2, s.x); assertEquals(y + size / 2, s.y)
+            }
+        }
+    }
+
+    @Test fun templateRejectsAbsentDimmedAndFlat() {
+        val t = Template.cut(Canvas().coin(200, 200).frame(), Area(200, 200, 64, 64))
+        assertTrue(t.find(Canvas(noise = 6).box(300, 300, 200, 80, 0xffffff).frame())!!.score < 0.7)
+        assertTrue(t.find(Canvas().coin(500, 300, dim = true).frame())!!.score < 0.85)
+        assertNull(t.find(Canvas().frame(), Area(0, 0, 30, 30)))
+        assertThrows(IllegalArgumentException::class.java) { Template.cut(Canvas().box(0, 0, 100, 100, 0xffffff).frame(), Area(10, 10, 50, 50)) }
+        assertThrows(IllegalArgumentException::class.java) { Template.cut(Canvas().frame(), Area(1270, 10, 50, 50)) }
+    }
+
+    @Test fun colorAreaReturnsAPointOfThatColor() {
+        // Two blobs: their average lies between them, on neither.
+        val f = Canvas().box(100, 100, 40, 40, 0xff0000).box(400, 100, 60, 40, 0xff0000).frame()
+        val s = Pixels.colorArea(f, Area(0, 0, 600, 300), 0xff0000, 20, 0.01)!!
+        assertTrue(Pixels.near(f, s.x, s.y, 0xff0000, 20))
+        assertNull(Pixels.colorArea(f, Area(0, 0, 600, 300), 0x00ff00, 20, 0.0))
+    }
+
+    @Test fun momentsKeepTheFlash() {
+        val picked = pickMoments(listOf(0, 0, 0, 9, 0, 1, 1), 4) { a, b -> kotlin.math.abs(a - b).toDouble() }
+        assertEquals(4, picked.size); assertTrue(9 in picked); assertEquals(1, picked.last())
+        assertEquals(listOf(3), pickMoments(listOf(1, 2, 3), 1) { _, _ -> 1.0 })
+        assertEquals(emptyList<Int>(), pickMoments(emptyList<Int>(), 4) { _, _ -> 1.0 })
+    }
+
+    private class FakeHands(val clock: () -> Long) : Hands {
+        val log = ArrayList<String>(); var stop: String? = null; var refuse: String? = null
+        override fun tap(x: Int, y: Int): String? { log += "tap $x,$y"; return refuse }
+        override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): String? { log += "swipe"; return refuse }
+        override fun mustStop() = stop
+    }
+    private var t = 0L
+    private val hands = FakeHands { t }
+    private val coin = Template.cut(Canvas().coin(200, 200).frame(), Area(200, 200, 64, 64))
+    private fun loop(rules: String, stop: String? = null, maxMs: Long = 60_000): RuleLoop {
+        val p = RuleParser(setOf("coin"))
+        return RuleLoop(p.rules(JSONArray(rules)), stop?.let { p.condition(JSONObject(it)) }, maxMs, { coin }, hands, { t }, { t += it })
+    }
+
+    @Test fun tapsTheCoinWhereverItIsAndHonoursCooldown() {
+        val l = loop("""[{"when":{"type":"image","name":"coin"},"do":[{"type":"tap_match","dy":5}],"cooldown_ms":100}]""")
+        l.pass(Canvas().frame()); assertEquals(emptyList<String>(), hands.log)
+        l.pass(Canvas().coin(300, 300).frame()); l.pass(Canvas().coin(500, 300).frame())
+        assertEquals(listOf("tap 332,337"), hands.log)
+        t += 100; l.pass(Canvas().coin(500, 300).frame())
+        assertEquals("tap 532,337", hands.log.last())
+        assertTrue(l.report().contains("2회"))
+    }
+
+    @Test fun firstRuleWinsAndNotAllCombine() {
+        val l = loop("""[
+          {"when":{"type":"all","of":[{"type":"color","x":10,"y":10,"color":"#ff0000"},{"type":"not","of":{"type":"image","name":"coin"}}]},"do":[{"type":"tap","x":1,"y":1}],"cooldown_ms":0},
+          {"when":{"type":"always"},"do":[{"type":"tap","x":2,"y":2}],"cooldown_ms":0}]""")
+        l.pass(Canvas().box(0, 0, 20, 20, 0xff0000).frame())
+        l.pass(Canvas().box(0, 0, 20, 20, 0xff0000).coin(400, 400).frame())
+        l.pass(Canvas().frame())
+        assertEquals(listOf("tap 1,1", "tap 2,2", "tap 2,2"), hands.log)
+    }
+
+    @Test fun changeComparesWithThePreviousPass() {
+        val l = loop("""[{"when":{"type":"change","region":{"x":0,"y":0,"w":200,"h":200}},"do":[{"type":"tap","x":1,"y":1}],"cooldown_ms":0}]""")
+        val plain = Canvas().frame(); val hit = Canvas().box(0, 0, 200, 100, 0xffffff).frame()
+        l.pass(plain); l.pass(plain); assertEquals(0, hands.log.size)
+        l.pass(hit); assertEquals(1, hands.log.size)
+        l.pass(hit); assertEquals(1, hands.log.size)
+    }
+
+    @Test fun everyWayOfStopping() {
+        val always = """[{"when":{"type":"always"},"do":[{"type":"tap","x":1,"y":1}],"cooldown_ms":0,"max_times":3}]"""
+        val f = Canvas().frame()
+        loop(always).let { it.run { f }; assertTrue(it.ended!!.contains("횟수")); assertEquals(3, hands.log.size) }
+        val many = always.replace("3}", "99999}")
+        loop(many, maxMs = 1000).let { it.run { f }; assertTrue(it.ended!!.contains("시간")) }
+        loop(many).let { it.run { null }; assertTrue(it.ended!!.contains("녹화")) }
+        loop(many, """{"type":"image","name":"coin"}""").let { it.run { Canvas().coin(9, 9).frame() }; assertTrue(it.ended!!.contains("조건")) }
+        hands.refuse = "거절"; loop(many).let { it.run { f }; assertEquals("거절", it.ended) }
+        hands.log.clear(); hands.stop = "다른 앱"; loop(many).let { it.run { f }; assertEquals("다른 앱", it.ended); assertEquals(0, hands.log.size) }
+    }
+
+    @Test fun badRulesAreExplained() {
+        fun msg(r: String) = assertThrows(IllegalArgumentException::class.java) { loop(r) }.message!!
+        assertTrue(msg("""[{"when":{"type":"image","name":"gem"},"do":[{"type":"tap_match"}]}]""").contains("gem"))
+        assertTrue(msg("""[{"when":{"type":"always"},"do":[{"type":"tap_match"}]}]""").contains("tap_match"))
+        assertTrue(msg("""[{"when":{"type":"color","x":1,"y":1,"color":"red"},"do":[{"type":"tap","x":1,"y":1}]}]""").contains("#RRGGBB"))
+        assertTrue(msg("""[{"when":{"type":"always"},"do":[{"type":"tap","x":1}]}]""").startsWith("규칙1"))
+    }
+
+    @Test fun guardStopsMoneyButNotOrdinaryButtons() {
+        assertNotNull(Guard.refuse("com.shop", "결제하기")); assertNotNull(Guard.refuse("com.shop", "Buy now"))
+        assertNotNull(Guard.refuse("com.android.vending", "1탭 구매")); assertNotNull(Guard.refuse("com.android.vending", "₩1,200"))
+        assertNotNull(Guard.refuse("com.android.vending", null)); assertNotNull(Guard.refuse("com.kakaobank.channel", "확인"))
+        assertNotNull(Guard.refuse("com.google.android.permissioncontroller", "허용")); assertNotNull(Guard.refuse(Guard.SELF, "시작"))
+        assertNull(Guard.refuse("com.shop", "구매내역")); assertNull(Guard.refuse("com.google.android.youtube", "구독"))
+        assertNull(Guard.refuse("com.game", null)); assertNull(Guard.refuse("com.android.vending", "설치"))
+        assertNull(Guard.refuse("com.game", "Play"))
+    }
+
+    @Test fun searchIsFastEnough() {
+        val f = Canvas(noise = 5).coin(1100, 700).frame()
+        repeat(5) { coin.find(f) }
+        val start = System.nanoTime(); repeat(10) { coin.find(f) }
+        val ms = (System.nanoTime() - start) / 10e6
+        println("full-screen search: %.1f ms".format(ms))
+        assertTrue("$ms ms", ms < 150)
+    }
+}

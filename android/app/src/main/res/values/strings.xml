@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Phone Eye</string>
+    <string name="accessibility_description">Claude가 화면의 글자와 버튼을 읽고, 누르기·밀기·글 입력을 대신 할 수 있게 합니다. 앱에서 연결을 켠 동안에만 동작하며, 금융 앱과 결제 버튼은 다루지 않습니다.</string>
+</resources>
