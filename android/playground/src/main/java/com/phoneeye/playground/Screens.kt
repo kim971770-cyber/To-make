@@ -70,7 +70,7 @@ class Drive : Activity() {
     class Road(c: Context) : View(c) {
         private val p = Paint()
         private val start = System.nanoTime()
-        private var steer = 0f; private var off = 0f; private var last = 0f; private var held = 0f; private var ups = 0; private var on = 0f; private var logged = 0
+        private var steer = 0f; private var off = 0f; private var last = 0f; private var held = 0L; private var since = 0L; private var pedalUps = 0; private var others = 0; private var on = 0f; private var logged = 0
         override fun onDraw(c: Canvas) {
             val t = (System.nanoTime() - start) / 1e9f; val dt = (t - last).coerceAtMost(.1f); last = t
             off += (.35f * kotlin.math.sin(t * 1.1f) - steer) * dt * .8f
@@ -78,19 +78,20 @@ class Drive : Activity() {
             c.drawColor(Color.rgb(90, 52, 28))
             p.color = Color.rgb(82, 68, 74); val m = width * (.5f - off); c.drawRect(m - width * .2f, 0f, m + width * .2f, height * .6f, p)
             p.color = Color.WHITE; c.drawRect(width * .5f - 5, height * .5f, width * .5f + 5, height * .6f, p)
-            if (t.toInt() / 3 != logged) { logged = t.toInt() / 3; Log.i("PLAY", "t=%.0f on=%.1f off=%.2f pedal=%.1f ups=%d".format(t, on, off, held, ups)) }
-            if (pedal) held += dt
+            if (t.toInt() / 3 != logged) { logged = t.toInt() / 3; Log.i("PLAY", "t=%.0f on=%.1f off=%.2f pedal=%.1f pedalUps=%d others=%d".format(t, on, off, (held + if (pedal) System.nanoTime() - since else 0) / 1e9f, pedalUps, others)) }
             postInvalidateDelayed(60) // slow emulators choke on a screen that never rests
         }
         private var pedal = false
         override fun onTouchEvent(e: MotionEvent): Boolean {
             val a = e.actionMasked
-            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP || a == MotionEvent.ACTION_CANCEL) ups++
-            steer = 0f; pedal = false
+            if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && e.getX(e.actionIndex) < width / 2) others++
+            val was = pedal; steer = 0f; pedal = false
             for (i in 0 until e.pointerCount) {
                 if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL || a == MotionEvent.ACTION_POINTER_UP && i == e.actionIndex) continue
                 if (e.getX(i) < width / 2) steer = ((e.getX(i) - width * .25f) / (width * .2f)).coerceIn(-1f, 1f) else pedal = true
             }
+            if (pedal && !was) since = System.nanoTime()
+            if (was && !pedal) { held += System.nanoTime() - since; pedalUps++ }
             return true
         }
     }

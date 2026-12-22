@@ -12,11 +12,13 @@ import com.phoneeye.app.core.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 class Tools(private val eye: EyeService) {
     private val images = ConcurrentHashMap<String, Template>()
     @Volatile private var loop: RuleLoop? = null
+    @Volatile private var hands: RuleHands? = null
 
     /** What Claude was last shown, to notice when it aims at something that has since changed. */
     private var shown: Snapshot? = null
@@ -327,11 +329,12 @@ class Tools(private val eye: EyeService) {
         val app = first.pkg
         guard(first, "")
         val parser = RuleParser(images.keys.toSet())
+        val h = RuleHands(app)
         val l = try {
             RuleLoop(parser.rules(a.getJSONArray("rules")), a.optJSONObject("stop_when")?.let(parser::condition),
-                a.optLong("max_seconds", 60).coerceIn(1, 600) * 1000, images::get, RuleHands(app), SystemClock::uptimeMillis, Thread::sleep)
+                a.optLong("max_seconds", 60).coerceIn(1, 600) * 1000, images::get, h, SystemClock::uptimeMillis, Thread::sleep)
         } catch (e: IllegalArgumentException) { throw Refused("규칙이 잘못됐습니다. ${e.message}") }
-        loop = l
+        loop = l; hands = h
         ScreenService.fast = true
         thread(name = "rules") {
             try { l.run { if (ScreenService.now != null) ScreenService.latest else null } } finally { if (loop === l) ScreenService.fast = false }
@@ -342,7 +345,22 @@ class Tools(private val eye: EyeService) {
     private inner class RuleHands(private val app: String?) : Hands {
         private var checked = 0L
 
+        /** A finger on its way down: it lands where it was checked, then goes to the newest place asked for. */
+        private inner class Landing(var x: Int, var y: Int, var ms: Long)
+        private val landings = HashMap<String, Landing>()
+        private val checks = Executors.newSingleThreadExecutor()
+        private var closed = false
+        @Volatile private var refused: String? = null
+        private var landed = 0
+        private var slowest = 0L
+        private val droppedBefore = eye.fingers.dropped
+
+        fun report(): String = synchronized(landings) {
+            if (landed == 0) "" else "\n손가락: 새로 댐 ${landed}회 (누를 곳 검사 최대 ${slowest}ms), 끊김 ${eye.fingers.dropped - droppedBefore}회"
+        }
+
         override fun mustStop(): String? {
+            refused?.let { return it }
             val t = SystemClock.uptimeMillis()
             if (t - checked < 200) return null
             checked = t
@@ -376,14 +394,37 @@ class Tools(private val eye: EyeService) {
         override fun hold(finger: String, x: Int, y: Int, ms: Long): String? {
             val space = Space.of(eye)
             if (x !in 0 until space.w || y !in 0 until space.h) return "($x,$y)은(는) 화면 밖"
-            // Where a finger lands decides what it presses; dragging it on presses nothing new.
-            if (!eye.fingers.isDown(finger)) check(x, y).second?.let { return it }
-            eye.fingers.hold(finger, space.realX(x), space.realY(y), ms)
+            synchronized(landings) {
+                val l = landings[finger]
+                when {
+                    closed -> {}
+                    l != null -> { l.x = x; l.y = y; l.ms = ms }
+                    // Where a finger lands decides what it presses; dragging it on presses nothing new.
+                    eye.fingers.isDown(finger) -> eye.fingers.hold(finger, space.realX(x), space.realY(y), ms)
+                    else -> { landings[finger] = Landing(x, y, ms); checks.execute { land(finger, x, y) } }
+                }
+            }
             return null
         }
 
-        override fun release(finger: String) = eye.fingers.release(finger)
-        override fun releaseAll() = eye.fingers.releaseAll()
+        /** Reading the screen takes a while, so it must not keep the fingers that are down already waiting. */
+        private fun land(finger: String, x: Int, y: Int) {
+            val t = SystemClock.uptimeMillis()
+            val (space, why) = try { check(x, y).let { (s, why) -> s.space to why } } catch (e: Exception) { null to "오류: ${e.message}" }
+            synchronized(landings) {
+                val l = landings.remove(finger) ?: return
+                landed++; slowest = maxOf(slowest, SystemClock.uptimeMillis() - t)
+                if (closed) return
+                if (why != null || space == null) { refused = why; return }
+                if (l.ms == 0L) return // released meanwhile
+                // Its time starts now, or a check slower than a short press would swallow the press.
+                eye.fingers.hold(finger, space.realX(x), space.realY(y), l.ms)
+                eye.fingers.hold(finger, space.realX(l.x), space.realY(l.y), l.ms)
+            }
+        }
+
+        override fun release(finger: String) = synchronized(landings) { landings[finger]?.ms = 0; eye.fingers.release(finger) }
+        override fun releaseAll() = synchronized(landings) { closed = true; checks.shutdown(); eye.fingers.releaseAll() }
 
         private fun attempt(block: () -> Unit): String? = try { block(); null } catch (e: Refused) { e.message }
     }
@@ -391,7 +432,7 @@ class Tools(private val eye: EyeService) {
     private fun status(a: JSONObject): JSONArray {
         val l = loop ?: throw Refused("시작한 자동 반응이 없습니다.")
         until(a.optLong("wait_seconds", 0).coerceIn(0, 40) * 1000) { l.ended != null }
-        val out = text(l.report())
+        val out = text(l.report() + (hands?.report() ?: ""))
         if (a.optBoolean("image", true) && !Guard.hidden(eye.reader.front())) eye.picture()?.let { out.put(picture(ScreenService.jpeg(it, 65))) }
         return out
     }

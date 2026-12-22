@@ -29,6 +29,8 @@ class Fingers(private val service: AccessibilityService, private val callbacks: 
 
     private val down = LinkedHashMap<String, Finger>()
     private var running = false
+    /** How often Android broke off fingers that should have stayed down. */
+    @Volatile var dropped = 0; private set
 
     val busy get() = synchronized(down) { down.isNotEmpty() }
     fun isDown(name: String) = synchronized(down) { down[name]?.lift == false }
@@ -61,7 +63,7 @@ class Fingers(private val service: AccessibilityService, private val callbacks: 
         thread(name = "fingers") {
             while (true) {
                 val g = synchronized(down) { next().also { if (it == null) running = false } } ?: break
-                if (!send(g)) synchronized(down) { down.clear() } // the owner touched the screen; start afresh when asked again
+                if (!send(g)) synchronized(down) { dropped++; down.clear() } // the owner touched the screen; start afresh when asked again
             }
         }
     }

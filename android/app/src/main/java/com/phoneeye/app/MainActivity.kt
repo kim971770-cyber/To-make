@@ -53,7 +53,7 @@ class MainActivity : Activity() {
             WindowInsets.CONSUMED
         }
 
-        col.add(text("Phone Eye", 26f, true))
+        col.add(text("Phone Eye ${packageManager.getPackageInfo(packageName, 0).versionName}", 26f, true))
         state = col.add(text("", 16f))
         power = col.add(Switch(this).apply {
             text = "Claude와 연결"; textSize = 18f; minHeight = dp(56)

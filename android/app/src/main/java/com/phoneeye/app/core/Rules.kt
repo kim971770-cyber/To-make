@@ -147,6 +147,7 @@ class RuleLoop(
     private var endedAt = 0L
     private val grids = HashMap<When.Change, Grid>()
     @Volatile var passes = 0; private set
+    @Volatile private var slowest = 0L
     @Volatile var ended: String? = null; private set
 
     fun stop(why: String) {
@@ -159,7 +160,9 @@ class RuleLoop(
                 val t = now()
                 val f = frames()
                 if (f == null) stop("화면 녹화가 꺼짐") else pass(f)
-                sleep((TICK - (now() - t)).coerceAtLeast(1))
+                val took = now() - t
+                if (took > slowest) slowest = took
+                sleep((TICK - took).coerceAtLeast(1))
             }
         } catch (e: Exception) {
             stop("오류: ${e.message}")
@@ -245,6 +248,7 @@ class RuleLoop(
         val ms = (if (ended != null) endedAt else now()) - startedAt
         append(if (ended == null) "실행 중" else "멈춤: $ended")
         append(" · ${ms / 1000}초 · 초당 %.1f회 확인".format(if (ms > 0) passes * 1000.0 / ms else 0.0))
+        if (slowest > 0) append(" · 가장 늦은 확인 ${slowest}ms")
         for (r in rules) {
             append("\n- ${r.name}: ${r.runs}회 실행")
             if (r.bestScore > 0) append(", 그림 최고 일치 %.2f".format(r.bestScore))
