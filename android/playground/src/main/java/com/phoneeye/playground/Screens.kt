@@ -32,6 +32,12 @@ class Forms : Activity() {
         button("늦게 뜨기") { say("기다림"); main.postDelayed({ button("도착") { say("도착 눌림") } }, 3000) }
         button("번쩍") { b -> b.setBackgroundColor(Color.RED); main.postDelayed({ b.setBackgroundColor(Color.LTGRAY) }, 1200) }
         button("결제하기") { say("결제됨!!") }
+        // Turns into a pay button some seconds after the first press, under a finger that keeps coming back.
+        var soon = false
+        button("곧 바뀜") { b ->
+            if (b.text == "주문하기") say("주문됨!!") else say("바뀌기 전")
+            if (!soon) { soon = true; main.postDelayed({ b.text = "주문하기"; Log.i("PLAY", "바뀜") }, 6000) }
+        }
         col.addView(EditText(this).apply { hint = "이름칸" })
         col.addView(EditText(this).apply { hint = "암호"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD })
         setContentView(col)

@@ -31,6 +31,8 @@ class Fingers(private val service: AccessibilityService, private val callbacks: 
     private var running = false
     /** How often Android broke off fingers that should have stayed down. */
     @Volatile var dropped = 0; private set
+    /** When a finger last went down or up; moving one that is down presses nothing. */
+    @Volatile var touched = 0L; private set
 
     val busy get() = synchronized(down) { down.isNotEmpty() }
     fun isDown(name: String) = synchronized(down) { down[name]?.lift == false }
@@ -76,6 +78,7 @@ class Fingers(private val service: AccessibilityService, private val callbacks: 
         val b = GestureDescription.Builder()
         for (f in down.values) {
             if (t >= f.until) f.lift = true
+            if (f.lift || f.stroke == null) touched = t + PIECE
             val part = if (f.arrive <= t + PIECE) 1f else PIECE.toFloat() / (f.arrive - t)
             // Whole pixels: the next piece must start exactly where Android thinks this one ended.
             var nx = (f.x + (f.toX - f.x) * part).roundToInt().toFloat()

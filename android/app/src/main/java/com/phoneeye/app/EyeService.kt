@@ -31,6 +31,8 @@ class EyeService : AccessibilityService() {
     private val side = Executors.newCachedThreadPool()
     @Volatile private var frontHidden = false
     @Volatile var lastEvent = 0L; private set
+    /** Counts everything the system reported about windows and their contents. */
+    @Volatile var events = 0; private set
 
     override fun onServiceConnected() {
         callbacks = HandlerThread("callbacks").apply { start() }
@@ -64,6 +66,7 @@ class EyeService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         lastEvent = SystemClock.uptimeMillis()
+        events++
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) frontHidden = Guard.hidden(reader.front())
     }
 

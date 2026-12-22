@@ -202,4 +202,24 @@ class CoreTest {
         println("full-screen search: %.1f ms".format(ms))
         assertTrue("$ms ms", ms < 150)
     }
+
+    @Test fun aLookAheadCountsOnlyWhileNothingChanged() {
+        val r = Ready<String>(maxAge = 3000, renew = 1000, settle = 100, quiet = 300)
+        assertTrue(r.due(1000, 5, 0))
+        assertNull(r.soon(1000, 5, 0))
+        r.put(1000, 5, "a")
+        assertEquals("a", r.get(1500, 5, 0))
+        assertFalse(r.due(1500, 5, 0))
+        assertNull("the screen reported a change", r.get(1500, 6, 0))
+        assertNull("waiting does not bring it back", r.soon(1500, 6, 0))
+        assertTrue(r.due(1500, 6, 0))
+        assertNull("a touch may still be taking effect", r.get(1500, 5, 1300))
+        assertEquals(100L, r.soon(1500, 5, 1300))
+        assertEquals("the touch changed nothing", "a", r.get(1600, 5, 1300))
+        assertNull("the look began right after a touch", r.get(1100, 5, 950))
+        assertTrue("renewed before it runs out", r.due(2100, 5, 0))
+        assertNull("too old", r.get(4001, 5, 0))
+        assertNull("too old", r.soon(4001, 5, 0))
+        assertFalse("not while a touch takes effect", r.due(2100, 5, 2050))
+    }
 }

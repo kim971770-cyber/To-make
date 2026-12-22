@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class Tools(private val eye: EyeService) {
@@ -348,7 +349,13 @@ class Tools(private val eye: EyeService) {
         /** A finger on its way down: it lands where it was checked, then goes to the newest place asked for. */
         private inner class Landing(var x: Int, var y: Int, var ms: Long)
         private val landings = HashMap<String, Landing>()
-        private val checks = Executors.newSingleThreadExecutor()
+        private val checks = Executors.newSingleThreadScheduledExecutor()
+        private val ready = Ready<Snapshot>()
+        private var preparing = false
+        /** Touches of this loop that did not go through the held fingers. */
+        @Volatile private var touched = 0L
+        private var waited = 0L
+        private var atOnce = 0
         private var closed = false
         @Volatile private var refused: String? = null
         private var landed = 0
@@ -356,7 +363,7 @@ class Tools(private val eye: EyeService) {
         private val droppedBefore = eye.fingers.dropped
 
         fun report(): String = synchronized(landings) {
-            if (landed == 0) "" else "\n손가락: 새로 댐 ${landed}회 (누를 곳 검사 최대 ${slowest}ms), 끊김 ${eye.fingers.dropped - droppedBefore}회"
+            if (landed == 0) "" else "\n손가락: 새로 댐 ${landed}회 (바로 ${atOnce}회, 나머지는 검사를 평균 ${if (landed > atOnce) waited / (landed - atOnce) else 0}ms, 최대 ${slowest}ms 기다림), 끊김 ${eye.fingers.dropped - droppedBefore}회"
         }
 
         override fun mustStop(): String? {
@@ -371,24 +378,40 @@ class Tools(private val eye: EyeService) {
         }
 
         /** Every touch is checked against the live screen, so a payment sheet cannot be hit by a rule. */
-        private fun check(x: Int, y: Int): Pair<Snapshot, String?> {
-            val s = screen()
-            val why = when {
-                s.pkg != app -> "다른 앱이 앞으로 나옴: ${name(s.pkg)}"
-                x !in 0 until s.space.w || y !in 0 until s.space.h -> "($x,$y)은(는) 화면 밖"
-                else -> Guard.refuse(s.pkg, s.at(x, y)?.label?.ifEmpty { null })
-            }
-            return s to why
+        private fun check(x: Int, y: Int): Pair<Snapshot, String?> = screen().let { it to judge(it, x, y) }
+
+        private fun judge(s: Snapshot, x: Int, y: Int): String? = when {
+            s.pkg != app -> "다른 앱이 앞으로 나옴: ${name(s.pkg)}"
+            x !in 0 until s.space.w || y !in 0 until s.space.h -> "($x,$y)은(는) 화면 밖"
+            else -> Guard.refuse(s.pkg, s.at(x, y)?.label?.ifEmpty { null })
+        }
+
+        private fun touchedAt() = maxOf(touched, eye.fingers.touched)
+        private fun prepared() = ready.get(SystemClock.uptimeMillis(), eye.events, touchedAt())
+
+        /** The look ahead that has just finished or only needs a moment, which is quicker than a new one. */
+        private fun almost(): Snapshot? {
+            val ms = ready.soon(SystemClock.uptimeMillis(), eye.events, touchedAt()) ?: return null
+            if (ms > 0) Thread.sleep(ms)
+            return prepared()
+        }
+
+        /** Looks at the screen between touches, so that the next finger can go down without waiting. */
+        private fun prepare() {
+            val t = SystemClock.uptimeMillis(); val events = eye.events
+            if (!ready.due(t, events, touchedAt())) return
+            // A failed look only means that the next finger has to wait for its own.
+            runCatching { eye.reader.snapshot() }.getOrNull()?.let { ready.put(t, events, it) }
         }
 
         override fun tap(x: Int, y: Int): String? {
             val (s, why) = check(x, y)
-            return why ?: attempt { touch(s.space, x, y, false) }
+            return why ?: attempt { touch(s.space, x, y, false) }.also { touched = SystemClock.uptimeMillis() }
         }
 
         override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): String? {
             val (s, why) = check(x1, y1)
-            return why ?: attempt { line(s.space, x1, y1, x2, y2, ms) }
+            return why ?: attempt { line(s.space, x1, y1, x2, y2, ms) }.also { touched = SystemClock.uptimeMillis() }
         }
 
         override fun hold(finger: String, x: Int, y: Int, ms: Long): String? {
@@ -401,19 +424,27 @@ class Tools(private val eye: EyeService) {
                     l != null -> { l.x = x; l.y = y; l.ms = ms }
                     // Where a finger lands decides what it presses; dragging it on presses nothing new.
                     eye.fingers.isDown(finger) -> eye.fingers.hold(finger, space.realX(x), space.realY(y), ms)
-                    else -> { landings[finger] = Landing(x, y, ms); checks.execute { land(finger, x, y) } }
+                    else -> {
+                        if (!preparing) { preparing = true; checks.scheduleWithFixedDelay(::prepare, PREPARE, PREPARE, TimeUnit.MILLISECONDS) }
+                        val s = prepared()
+                        if (s == null) { landings[finger] = Landing(x, y, ms); SystemClock.uptimeMillis().let { t -> checks.execute { land(finger, x, y, t) } } }
+                        else {
+                            judge(s, x, y)?.let { return it }
+                            landed++; atOnce++
+                            eye.fingers.hold(finger, space.realX(x), space.realY(y), ms)
+                        }
+                    }
                 }
             }
             return null
         }
 
         /** Reading the screen takes a while, so it must not keep the fingers that are down already waiting. */
-        private fun land(finger: String, x: Int, y: Int) {
-            val t = SystemClock.uptimeMillis()
-            val (space, why) = try { check(x, y).let { (s, why) -> s.space to why } } catch (e: Exception) { null to "오류: ${e.message}" }
+        private fun land(finger: String, x: Int, y: Int, t: Long) {
+            val (space, why) = try { (almost() ?: screen()).let { it.space to judge(it, x, y) } } catch (e: Exception) { null to "오류: ${e.message}" }
             synchronized(landings) {
                 val l = landings.remove(finger) ?: return
-                landed++; slowest = maxOf(slowest, SystemClock.uptimeMillis() - t)
+                landed++; waited += SystemClock.uptimeMillis() - t; slowest = maxOf(slowest, SystemClock.uptimeMillis() - t)
                 if (closed) return
                 if (why != null || space == null) { refused = why; return }
                 if (l.ms == 0L) return // released meanwhile
@@ -424,7 +455,7 @@ class Tools(private val eye: EyeService) {
         }
 
         override fun release(finger: String) = synchronized(landings) { landings[finger]?.ms = 0; eye.fingers.release(finger) }
-        override fun releaseAll() = synchronized(landings) { closed = true; checks.shutdown(); eye.fingers.releaseAll() }
+        override fun releaseAll() = synchronized(landings) { closed = true; checks.shutdownNow(); eye.fingers.releaseAll() }
 
         private fun attempt(block: () -> Unit): String? = try { block(); null } catch (e: Refused) { e.message }
     }
@@ -438,6 +469,7 @@ class Tools(private val eye: EyeService) {
     }
 
     companion object {
+        private const val PREPARE = 50L
         private val STEPS = setOf("tap", "swipe", "type_text", "key", "open_app", "wait")
         private val WHILE_RUNNING = setOf("look", "replay", "rules_status", "rules_stop")
 
