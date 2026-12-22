@@ -153,8 +153,11 @@ class MainActivity : Activity() {
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private val ink by lazy { obtainStyledAttributes(intArrayOf(android.R.attr.textColorPrimary)).run { getColorStateList(0).also { recycle() } } }
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun text(s: String, size: Float, bold: Boolean = false) = TextView(this).apply {
+        // The device's own default is too faint to read on some dark themes.
+        setTextColor(ink)
         text = s; textSize = size; setPadding(0, dp(4), 0, dp(4)); if (bold) typeface = Typeface.DEFAULT_BOLD
     }
     private fun heading(s: String) = text(s, 18f, true).apply { setPadding(0, dp(28), 0, dp(4)); isAccessibilityHeading = true }

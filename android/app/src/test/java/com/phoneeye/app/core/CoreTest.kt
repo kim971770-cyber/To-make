@@ -168,6 +168,11 @@ class CoreTest {
         assertNull(Guard.refuse("com.game", "Play"))
     }
 
+    @Test fun guardTellsTopUpFromBatteryCharging() {
+        for (t in listOf("충전", "충전하기", "캐시 충전", "포인트를 충전", "다이아 충전하기", "10,000원 충전")) assertNotNull(t, Guard.refuse("com.game", t))
+        for (t in listOf("앱 배터리 사용량 · 마지막으로 완전히 충전한 이후 0% 사용", "충전 중", "고속 충전", "배터리 충전 최적화")) assertNull(t, Guard.refuse("com.android.settings", t))
+    }
+
     @Test fun searchIsFastEnough() {
         val f = Canvas(noise = 5).coin(1100, 700).frame()
         repeat(5) { coin.find(f) }

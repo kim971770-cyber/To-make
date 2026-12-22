@@ -15,8 +15,10 @@ object Guard {
     const val SELF = "com.phoneeye.app"
 
     private val pay = Regex(
-        "(구매|결제|주문|송금|이체|충전)(?!\\s*(내역|목록|이력|후기|조회|기록|수단|방법|배송))|(?i)\\b(buy|purchase|pay|checkout|place order|subscribe)\\b(?!\\s*history)",
+        "(구매|결제|주문|송금|이체)(?!\\s*(내역|목록|이력|후기|조회|기록|수단|방법|배송))|(?i)\\b(buy|purchase|pay|checkout|place order|subscribe)\\b(?!\\s*history)",
     )
+    /** Topping up money or game currency; "충전" alone is also what a battery does. */
+    private val topUp = Regex("^\\s*충전\\s*$|충전\\s*(하기|금액)|(캐시|포인트|머니|페이|코인|골드|다이아|다이아몬드|보석|젬|루비|크리스탈|잔액|교통카드|\\d원)\\s*(을|를)?\\s*충전")
     private val storePay = Regex("[₩$€¥]\\s?\\d|\\d원|구독|(?i)subscribe|1-tap")
 
     /** An app that cannot be identified is treated like one that must not be shown. */
@@ -32,7 +34,7 @@ object Guard {
         consentApps.any { it in pkg } -> "권한 허용이나 앱 설치 확인은 사용자가 직접 눌러야 합니다."
         // Android hides consent buttons such as "Start recording" from accessibility on purpose.
         (pkg == STORE || pkg == "com.android.systemui") && label == null -> "Play 스토어와 시스템 창에서는 무엇인지 읽을 수 없는 곳을 누르지 않습니다."
-        label != null && (pay.containsMatchIn(label) || pkg == STORE && storePay.containsMatchIn(label)) && label.length <= 60 ->
+        label != null && (pay.containsMatchIn(label) || topUp.containsMatchIn(label) || pkg == STORE && storePay.containsMatchIn(label)) && label.length <= 60 ->
             "결제로 이어질 수 있는 버튼('$label')이라 누르지 않았습니다. 사용자가 직접 눌러야 합니다."
         else -> null
     }
