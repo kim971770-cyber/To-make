@@ -2,6 +2,8 @@ package com.phoneeye.app
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.GradientDrawable.Orientation
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -44,33 +46,46 @@ class Edge(private val service: AccessibilityService, private val busy: () -> Bo
 
     /** Four thin windows: one see-through window over a whole game would slow the game down. */
     private fun put() {
-        val wide = (WIDTH * service.resources.displayMetrics.density).roundToInt()
+        // As wide in the pictures Claude sees on a small screen as on a large one.
+        val long = service.resources.displayMetrics.run { maxOf(widthPixels, heightPixels) }
+        val wide = (long * GLOW_PART).roundToInt()
         val full = LayoutParams.MATCH_PARENT
         strips = listOf(
-            Triple(Gravity.TOP, full, wide), Triple(Gravity.BOTTOM, full, wide),
-            Triple(Gravity.LEFT, wide, full), Triple(Gravity.RIGHT, wide, full),
-        ).mapNotNull { (side, w, h) ->
+            Side(Gravity.TOP, full, wide, Orientation.TOP_BOTTOM), Side(Gravity.BOTTOM, full, wide, Orientation.BOTTOM_TOP),
+            Side(Gravity.LEFT, wide, full, Orientation.LEFT_RIGHT), Side(Gravity.RIGHT, wide, full, Orientation.RIGHT_LEFT),
+        ).mapNotNull { (side, w, h, inward) ->
             val p = LayoutParams(
                 w, h, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.OPAQUE,
+                PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = side
                 fitInsetsTypes = 0
                 layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 title = "Phone Eye"
             }
-            val v = View(service).apply { setBackgroundColor(COLOR); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            val v = View(service).apply { background = glow(inward); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
             // Without the band everything still works, so a phone that refuses it goes on.
             v.takeIf { runCatching { windows.addView(v, p) }.isSuccess }
         }
     }
 
+    /** Solid at the rim, then fading out toward the middle of the screen. */
+    private fun glow(inward: Orientation) = GradientDrawable().apply {
+        orientation = inward
+        val stops = floatArrayOf(0f, CORE, 0.35f, 0.55f, 0.75f, 1f)
+        val alphas = intArrayOf(255, 230, 130, 70, 25, 0)
+        setColors(IntArray(stops.size) { (alphas[it] shl 24) or COLOR }, stops)
+    }
+
+    private data class Side(val gravity: Int, val width: Int, val height: Int, val inward: Orientation)
+
     private fun clear() { strips.forEach { runCatching { windows.removeViewImmediate(it) } }; strips = emptyList() }
 
     private companion object {
         const val STAY = 20_000L
-        const val WIDTH = 5
-        const val COLOR = 0xFFE8743B.toInt()
+        const val GLOW_PART = 30f / 1280
+        const val CORE = 0.13f
+        const val COLOR = 0xFF6A00 // fluorescent orange, without alpha
     }
 }
