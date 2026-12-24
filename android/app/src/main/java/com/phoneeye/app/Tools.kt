@@ -15,8 +15,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 class Tools(private val eye: EyeService) {
+    private val prefs = Prefs(eye)
     private val images = ConcurrentHashMap<String, Template>()
     @Volatile private var loop: RuleLoop? = null
     @Volatile private var hands: RuleHands? = null
@@ -167,12 +169,11 @@ class Tools(private val eye: EyeService) {
     }
 
     private fun guard(s: Snapshot, label: String?) {
-        Guard.refuse(s.pkg, label?.ifEmpty { null })?.let { throw Refused(it) }
+        Guard.refuse(s.pkg, label?.ifEmpty { null }, prefs.consent)?.let { throw Refused(it) }
     }
 
     private fun swipe(a: JSONObject) {
         val s = screen()
-        guard(s, "")
         val ms = a.optLong("duration_ms", 300).coerceIn(20, 5000)
         val p = when (val d = a.optString("direction")) {
             "" -> listOf("x1", "y1", "x2", "y2").map { a.getInt(it) }
@@ -182,6 +183,10 @@ class Tools(private val eye: EyeService) {
             "right" -> listOf(s.space.w * 2 / 10, s.space.h / 2, s.space.w * 8 / 10, s.space.h / 2)
             else -> throw Refused("모르는 방향: $d")
         }
+        // A swipe that hardly moves is a tap. A longer one counts by the button it starts on, if any.
+        val from = s.at(p[0], p[1])?.label
+        val short = maxOf(abs(p[0] - p[2]), abs(p[1] - p[3])) < 60
+        guard(s, if (short) from else from?.ifEmpty { null } ?: Guard.NO_BUTTON)
         line(s.space, p[0], p[1], p[2], p[3], ms)
     }
 
@@ -194,8 +199,8 @@ class Tools(private val eye: EyeService) {
         val s = screen()
         val node = if (a.has("id")) (eye.reader.resolve(a.getInt("id"), s) ?: refuse("그 입력칸이 지금 화면에 없습니다.")).node
         else eye.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: refuse("선택된 입력칸이 없습니다. id 로 입력칸을 고르세요.")
-        guard(s, "")
-        if (node.isPassword) throw Refused("비밀번호 칸은 사용자가 직접 입력해야 합니다.")
+        guard(s, Guard.NO_BUTTON)
+        if (node.isPassword) Guard.refusePassword(s.pkg, prefs.consent)?.let { throw Refused(it) }
         if (!node.isEditable) refuse("글을 쓸 수 있는 칸이 아닙니다.")
         val old = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
         val text = (if (a.optBoolean("append")) old else "") + a.getString("text")
@@ -231,6 +236,11 @@ class Tools(private val eye: EyeService) {
     }
 
     private fun waitFor(a: JSONObject): String {
+        if (a.has("ms")) {
+            val ms = a.getLong("ms").coerceIn(0, 40_000)
+            Thread.sleep(ms)
+            return "%.1f초 기다림".format(ms / 1000.0)
+        }
         val limit = a.optLong("timeout_ms", 8000).coerceIn(100, 40_000)
         val text = a.optString("text"); val gone = a.optString("gone")
         fun there(t: String) = eye.reader.snapshot().elements.any { it.label.contains(t, true) }

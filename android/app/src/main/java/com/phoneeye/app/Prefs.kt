@@ -16,6 +16,11 @@ class Prefs(c: Context) {
         get() = p.getBoolean("on", false)
         set(v) = p.edit().putBoolean("on", v).apply()
 
+    /** Lets Claude answer install and permission dialogs and fill password fields. Only the owner can turn it on. */
+    var consent: Boolean
+        get() = p.getBoolean("consent", false)
+        set(v) = p.edit().putBoolean("consent", v).apply()
+
     /** Known only to this phone. Claude's address carries its hash. */
     val key: String
         get() = p.getString("key", null) ?: newKey()

@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var state: TextView
     private lateinit var power: Switch
+    private lateinit var consent: Switch
     private lateinit var relay: EditText
     private lateinit var access: TextView
     private lateinit var accessButton: Button
@@ -82,6 +83,13 @@ class MainActivity : Activity() {
         url = col.add(text("", 14f))
         col.add(button("주소 복사") { copy() })
         col.add(button("주소 새로 만들기") { renew() })
+
+        col.add(heading("5. 맡길 일"))
+        consent = col.add(Switch(this).apply {
+            text = "설치·권한·비밀번호도 맡기기"; textSize = 16f; minHeight = dp(56)
+            setOnClickListener { allow(isChecked) }
+        })
+        col.add(text("끄면 앱 설치 확인, 권한 허용 창, 비밀번호 칸을 Claude가 건드리지 않습니다. 결제와 금융 앱은 켜도 막습니다. 안드로이드가 내용을 숨기는 권한 창은 켜도 직접 눌러야 합니다.", 14f))
         setContentView(scroll)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
@@ -99,6 +107,7 @@ class MainActivity : Activity() {
             else -> "서버: ${Link.state}"
         }
         power.isChecked = prefs.on
+        consent.isChecked = prefs.consent
         access.text = if (granted) "켜져 있습니다." else "설정에서 Phone Eye를 켜세요. '제한된 설정'이라고 막히면 설정 → 앱 → Phone Eye → 오른쪽 위 ⋮ → '제한된 설정 허용'을 먼저 누르세요."
         accessButton.visibility = if (granted) View.GONE else View.VISIBLE
         screen.text = if (recording) "켜져 있습니다. 최근 30초만 메모리에 두고 저장하지 않습니다." else "꺼져 있습니다. 게임과 '방금 장면 다시 보기'에 필요합니다. 폰을 재시작하거나 화면을 잠그면 다시 켜야 할 수 있습니다."
@@ -111,6 +120,15 @@ class MainActivity : Activity() {
         prefs.on = on
         EyeService.now?.connectionChanged()
         refresh()
+    }
+
+    private fun allow(on: Boolean) {
+        if (!on) { prefs.consent = false; return }
+        consent.isChecked = false
+        AlertDialog.Builder(this).setTitle("설치·권한·비밀번호도 맡길까요?")
+            .setMessage("Claude가 앱을 설치하고, 앱에 권한을 주고, 비밀번호 칸을 채울 수 있게 됩니다. Claude에 넣은 주소가 새어 나가면 그 사람도 똑같이 할 수 있습니다. 채팅에 쓴 비밀번호는 대화 기록에 남습니다.")
+            .setPositiveButton("맡기기") { _, _ -> prefs.consent = true; refresh() }
+            .setNegativeButton("취소", null).show()
     }
 
     private fun saveRelay(): Boolean {

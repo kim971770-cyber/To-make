@@ -187,6 +187,15 @@ class CoreTest {
         assertNull(Guard.refuse("com.shop", "구매내역")); assertNull(Guard.refuse("com.google.android.youtube", "구독"))
         assertNull(Guard.refuse("com.game", null)); assertNull(Guard.refuse("com.android.vending", "설치"))
         assertNull(Guard.refuse("com.game", "Play"))
+        // The owner's switch opens install and permission dialogs, and nothing that costs money.
+        for (p in listOf("com.google.android.packageinstaller", "com.google.android.permissioncontroller")) {
+            assertNotNull(Guard.refuse(p, "설치")); assertNull(Guard.refuse(p, "설치", true)); assertNotNull(Guard.refuse(p, null, true))
+        }
+        assertNotNull(Guard.refuse("com.shop", "결제하기", true)); assertNotNull(Guard.refuse("com.android.vending", "₩1,200", true))
+        assertNotNull(Guard.refuse("com.kakaobank.channel", "확인", true)); assertNotNull(Guard.refuse(Guard.SELF, "맡기기", true))
+        assertNull(Guard.refuse("com.android.vending", Guard.NO_BUTTON)); assertNotNull(Guard.refuse("com.kakaobank.channel", Guard.NO_BUTTON, true))
+        assertNotNull(Guard.refusePassword("com.game", false)); assertNull(Guard.refusePassword("com.game", true))
+        assertNotNull(Guard.refusePassword("com.android.vending", true))
     }
 
     @Test fun guardTellsTopUpFromBatteryCharging() {
