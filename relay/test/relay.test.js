@@ -83,3 +83,18 @@ test("wrong keys and addresses are refused", async () => {
   assert.equal((await post("nope", {})).status, 404);
   assert.equal((await rpc(roomOf(newKey()), "tools/call", { name: "rm" })).error.code, -32602);
 });
+
+test("an answer that comes back over a new connection still arrives", async () => {
+  const key = newKey();
+  let asked;
+  const got = new Promise((r) => { asked = r; });
+  const first = await connect(key, (c) => asked(c));
+  const reply = rpc(roomOf(key), "tools/call", { name: "look" });
+  const call = await got;
+  first.terminate();
+  await new Promise((r) => setTimeout(r, 500));
+  const second = await connect(key);
+  echo(call, second);
+  assert.equal((await reply).result.content[0].text, "look:{}");
+  second.close();
+});

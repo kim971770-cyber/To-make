@@ -12,6 +12,7 @@ The phone watches its own screen continuously, so you do not need to poll with p
 - All coordinates, in pictures and in element lists, share one space. Element ids are never reused, so an old id cannot hit a different button.
 - If a tap is refused because the target moved or changed, read the screen in the reply and decide again. Use moving=true only for games and animated screens.
 - Prefer element ids over coordinates, and act for sequences you are sure of.
+- Send one call at a time and wait for its answer; the phone does them one after another. To pause, use wait with ms, never a text that will not appear.
 - If something flashed by (a toast, an animation, a result), call replay: it returns the key moments of the last seconds.
 - Games: you are too slow to react yourself. Turn-based: look, then act. Repetitive or timing-based: write rules with rules_start; the phone checks them many times a second without you. Use learn_image to teach it a button or object, then rules_status to follow progress and adjust.
 - Payments and banking apps are always refused by the phone. Install and permission dialogs and password fields are refused too, unless the owner has turned on a switch in the Phone Eye app. Android hides many permission dialogs from the phone app even then. Ask the user to do refused things themselves; do not look for a way around.

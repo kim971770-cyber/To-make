@@ -3,6 +3,8 @@ import { INSTRUCTIONS, TOOLS } from "./tools.js";
 
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const CALL_TIMEOUT_MS = 55_000;
+/** How long a phone that dropped out may take to come back with its answer. */
+const RETURN_MS = 12_000;
 const KEY = /^[A-Za-z0-9_-]{43}$/; // 256 random bits, made on the phone
 const ROOM = /^[0-9a-f]{64}$/;
 
@@ -99,7 +101,7 @@ export class PhoneRoom extends DurableObject {
     const id = crypto.randomUUID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.finish(id, failure("폰이 제때 응답하지 않았습니다. 동작이 실행됐을 수도 있으니 look으로 먼저 확인하세요.")), CALL_TIMEOUT_MS);
-      this.waiting.set(id, { resolve, timer, phone });
+      this.waiting.set(id, { resolve, timer, phone, until: Date.now() + CALL_TIMEOUT_MS });
       try {
         phone.send(JSON.stringify({ id, tool, args }));
       } catch {
@@ -139,7 +141,10 @@ export class PhoneRoom extends DurableObject {
 
   drop(ws) {
     for (const [id, call] of this.waiting) {
-      if (call.phone === ws) this.finish(id, failure("동작 중에 폰과의 연결이 끊겼습니다. 다시 연결되면 look으로 먼저 확인하세요."));
+      if (call.phone !== ws) continue;
+      call.phone = null;
+      clearTimeout(call.timer);
+      call.timer = setTimeout(() => this.finish(id, failure("동작 중에 폰과의 연결이 끊겼습니다. 다시 연결되면 look으로 먼저 확인하세요.")), Math.min(RETURN_MS, call.until - Date.now()));
     }
   }
 }

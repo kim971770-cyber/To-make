@@ -42,11 +42,12 @@ class EyeService : AccessibilityService() {
         tools = Tools(this)
         edge = Edge(this) { tools.rulesRunning() }
         link = Link(Prefs(this)) { tool, args, reply ->
+            val received = SystemClock.uptimeMillis()
             // Stopping the reflex loop must never queue behind a slow action or a waiting status.
             (if (tool.startsWith("rules_")) side else work).execute {
                 edge.show()
                 val (content, isError) = try {
-                    tools.run(tool, args) to false
+                    tools.run(tool, args, received) to false
                 } catch (e: Refused) {
                     (e.content ?: Tools.text(e.message!!)) to true
                 } catch (e: Exception) {
@@ -62,6 +63,7 @@ class EyeService : AccessibilityService() {
 
     private val network = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { link.hurry() }
+        override fun onLost(network: Network) { link.cut() }
     }
 
     fun connectionChanged() {
@@ -98,9 +100,9 @@ class EyeService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** One finger along a line, in real pixels. False when Android cancelled it. */
-    fun finger(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
-        if (fingers.busy) return fingers.line(x1, y1, x2, y2, ms) // a gesture of its own would lift the held ones
+    /** One finger along a line, in real pixels. Null when done, else why not. */
+    fun finger(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): String? {
+        if (fingers.busy) return if (fingers.line(x1, y1, x2, y2, ms)) null else "다른 손가락을 누르고 있던 중에 끊겼습니다." // a gesture of its own would lift the held ones
         val path = Path().apply { moveTo(x1, y1); if (x1 != x2 || y1 != y2) lineTo(x2, y2) }
         val done = CountDownLatch(1)
         var ok = false
@@ -112,7 +114,12 @@ class EyeService : AccessibilityService() {
             },
             Handler(callbacks.looper),
         )
-        return sent && done.await(ms + 3000, TimeUnit.MILLISECONDS) && ok
+        return when {
+            !sent -> "안드로이드가 동작을 받지 않았습니다. 앱의 접근성 권한을 껐다 켜야 할 수 있습니다."
+            !done.await(ms + 3000, TimeUnit.MILLISECONDS) -> "안드로이드가 3초 안에 답하지 않았습니다. 눌렸을 수도 있으니 화면을 확인하세요."
+            !ok -> "다른 터치가 끼어들었습니다. 사용자가 화면을 만지는 중일 수 있습니다."
+            else -> null
+        }
     }
 
     /** The newest picture: from the stream, or a single screenshot when recording is off. */
