@@ -19,8 +19,8 @@ sealed interface Do {
     data class TapMatch(val dx: Int, val dy: Int) : Do
     data class Swipe(val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Long) : Do
     data class Wait(val ms: Long) : Do
-    /** Keeps a named finger down, at a place that may follow what the condition found. */
-    data class Hold(val finger: String, val x: Along, val y: Along, val ms: Long) : Do
+    /** Keeps a named finger down, at a place that may follow what the condition found. A new finger lands on [from] first. */
+    data class Hold(val finger: String, val x: Along, val y: Along, val ms: Long, val from: Pair<Int, Int>? = null) : Do
     data class Release(val finger: String) : Do
 }
 
@@ -38,6 +38,9 @@ class Rule(val name: String, val on: When, val steps: List<Do>, val cooldownMs: 
     var lastRun = Long.MIN_VALUE / 2
     var startedAt = Long.MIN_VALUE / 2
     var bestScore = 0.0
+    /** The largest share each area condition reached, to see how far off its min_ratio is. */
+    val bestRatio = LinkedHashMap<When, Double>()
+    @Synchronized fun saw(c: When, ratio: Double) { if (ratio >= (bestRatio[c] ?: 0.0)) bestRatio[c] = ratio }
 }
 
 /** Reads rules from JSON and explains what is wrong with them. */
@@ -85,12 +88,18 @@ class RuleParser(private val images: Set<String>) {
         "tap_match" -> Do.TapMatch(o.optInt("dx"), o.optInt("dy"))
         "swipe" -> Do.Swipe(o.getInt("x1"), o.getInt("y1"), o.getInt("x2"), o.getInt("y2"), o.optLong("duration_ms", 150).coerceIn(20, 3000))
         "wait" -> Do.Wait(o.getLong("ms").coerceIn(0, 10_000))
-        "hold" -> Do.Hold(finger(o), along(o, "x"), along(o, "y"), o.optLong("ms", 700).coerceIn(50, 10_000))
+        "hold" -> Do.Hold(finger(o), along(o, "x"), along(o, "y"), o.optLong("ms", 700).coerceIn(50, 10_000), from(o))
         "release" -> Do.Release(finger(o))
         else -> bad("모르는 동작: '$t'")
     }
 
     private fun finger(o: JSONObject) = o.optString("finger").trim().ifEmpty { bad("finger 에 손가락 이름을 쓰세요") }
+
+    private fun from(o: JSONObject): Pair<Int, Int>? {
+        val a = o.optJSONArray("from") ?: if (o.has("from")) bad("from 은 [x, y] 입니다") else return null
+        if (a.length() != 2) bad("from 은 [x, y] 입니다")
+        return a.getInt(0) to a.getInt(1)
+    }
 
     private fun along(o: JSONObject, axis: String): Along {
         val m = o.optJSONArray("${axis}_map") ?: return Along(o.getInt(axis))
@@ -126,8 +135,8 @@ class RuleParser(private val images: Set<String>) {
 interface Hands {
     fun tap(x: Int, y: Int): String?
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): String?
-    /** Puts a named finger down or moves it, without waiting. It lifts by itself after [ms] unless called again. */
-    fun hold(finger: String, x: Int, y: Int, ms: Long): String?
+    /** Puts a named finger down or moves it, without waiting. It lifts by itself after [ms] unless called again. A finger that is not down yet lands on [from] and slides on from there. */
+    fun hold(finger: String, x: Int, y: Int, ms: Long, from: Pair<Int, Int>?): String?
     fun release(finger: String)
     fun releaseAll()
     /** Non-null when the loop must end now, for example because another app is in front. */
@@ -190,7 +199,8 @@ class RuleLoop(
             if (r.runs >= r.maxTimes || now() - r.lastRun < r.cooldownMs) continue
             // The picture this rule already acted on says nothing about what its touch did.
             // A still screen sends no new one, so stop insisting after a moment.
-            if (f.at <= r.startedAt && now() - r.lastRun < STALE && looks(r.on)) continue
+            // Holding a finger where it is does no harm, and skipping it would hand the finger to a lower rule for a moment.
+            if (r.fingers == null && f.at <= r.startedAt && now() - r.lastRun < STALE && looks(r.on)) continue
             val at = check(r.on, f, r, found, seen) ?: continue
             r.runs++
             r.startedAt = now()
@@ -201,7 +211,7 @@ class RuleLoop(
                     is Do.TapMatch -> hands.tap(at.x + s.dx, at.y + s.dy)
                     is Do.Swipe -> hands.swipe(s.x1, s.y1, s.x2, s.y2, s.ms)
                     is Do.Wait -> { sleep(s.ms); null }
-                    is Do.Hold -> if (moved.add(s.finger)) hands.hold(s.finger, s.x.at(at.mx), s.y.at(at.my), s.ms) else null
+                    is Do.Hold -> if (moved.add(s.finger)) hands.hold(s.finger, s.x.at(at.mx), s.y.at(at.my), s.ms, s.from) else null
                     is Do.Release -> { if (moved.add(s.finger)) hands.release(s.finger); null }
                 }
                 if (refused != null) return stop(refused)
@@ -230,8 +240,8 @@ class RuleLoop(
     private fun check(c: When, f: Frame, r: Rule?, found: HashMap<When, Spot?>, seen: Map<When.Change, Double>): Spot? = when (c) {
         is When.Always -> HERE
         is When.Color -> if (f.has(c.x, c.y) && Pixels.near(f, c.x, c.y, c.rgb, c.tolerance)) Spot(c.x, c.y) else null
-        is When.ColorArea -> found.getOrPut(c) { Pixels.colorArea(f, c.region, c.rgb, c.tolerance, c.minRatio) }
-        is When.Change -> if (seen.getValue(c) >= c.minRatio) HERE else null
+        is When.ColorArea -> found.getOrPut(c) { Pixels.colorArea(f, c.region, c.rgb, c.tolerance, c.minRatio) { r?.saw(c, it) } }
+        is When.Change -> { r?.saw(c, seen.getValue(c)); if (seen.getValue(c) >= c.minRatio) HERE else null }
         is When.Image -> {
             val s = found.getOrPut(c) { images(c.name)?.find(f, c.region ?: Area(0, 0, f.w, f.h)) }
             if (s != null && r != null && s.score > r.bestScore) r.bestScore = s.score
@@ -252,6 +262,11 @@ class RuleLoop(
         for (r in rules) {
             append("\n- ${r.name}: ${r.runs}회 실행")
             if (r.bestScore > 0) append(", 그림 최고 일치 %.2f".format(r.bestScore))
+            for ((c, best) in synchronized(r) { r.bestRatio.toList() }) when (c) {
+                is When.ColorArea -> append(", 색(${c.region.x},${c.region.y}) 최고 %.4f/필요 %.4f".format(best, c.minRatio))
+                is When.Change -> append(", 변화(${c.region.x},${c.region.y}) 최고 %.3f/필요 %.3f".format(best, c.minRatio))
+                else -> {}
+            }
         }
     }
 

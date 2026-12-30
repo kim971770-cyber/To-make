@@ -72,7 +72,7 @@ object Pixels {
             abs(f.b(x, y) - (rgb and 255)) <= tolerance
 
     /** Finds enough of one or more colors in an area and returns a point that really has one, near the middle of them. */
-    fun colorArea(f: Frame, area: Area, rgb: IntArray, tolerance: Int, minRatio: Double): Spot? {
+    fun colorArea(f: Frame, area: Area, rgb: IntArray, tolerance: Int, minRatio: Double, seen: (Double) -> Unit = {}): Spot? {
         val a = area.clip(f.w, f.h)
         fun hit(x: Int, y: Int) = rgb.any { near(f, x, y, it, tolerance) }
         var hits = 0; var n = 0; var sx = 0L; var sy = 0L
@@ -80,6 +80,7 @@ object Pixels {
             n++
             if (hit(x, y)) { hits++; sx += x; sy += y }
         }
+        if (n > 0) seen(hits.toDouble() / n)
         if (n == 0 || hits == 0 || hits.toDouble() / n < minRatio) return null
         val cx = (sx / hits).toInt(); val cy = (sy / hits).toInt()
         var bx = cx; var by = cy; var far = Int.MAX_VALUE
@@ -88,6 +89,19 @@ object Pixels {
             if (d < far && hit(x, y)) { far = d; bx = x; by = y }
         }
         return Spot(bx, by, hits.toDouble() / n, cx, cy)
+    }
+
+    /** The colors an area is mostly made of, most common first, with their share. Pictures sent to Claude are compressed and blur small things. */
+    fun mainColors(f: Frame, area: Area, max: Int = 5): List<Pair<Int, Double>> {
+        val a = area.clip(f.w, f.h)
+        val bins = HashMap<Int, LongArray>() // count, r, g, b
+        for (y in a.y until a.y + a.h) for (x in a.x until a.x + a.w) {
+            val r = f.r(x, y); val g = f.g(x, y); val b = f.b(x, y)
+            val s = bins.getOrPut((r shr 5 shl 6) or (g shr 5 shl 3) or (b shr 5)) { LongArray(4) }
+            s[0]++; s[1] += r.toLong(); s[2] += g.toLong(); s[3] += b.toLong()
+        }
+        return bins.values.sortedByDescending { it[0] }.take(max)
+            .map { s -> ((s[1] / s[0]).toInt() shl 16 or ((s[2] / s[0]).toInt() shl 8) or (s[3] / s[0]).toInt()) to s[0].toDouble() / (a.w * a.h) }
     }
 }
 

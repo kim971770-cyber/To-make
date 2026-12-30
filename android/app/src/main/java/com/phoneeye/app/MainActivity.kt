@@ -27,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import com.phoneeye.app.core.Notes
 
 class MainActivity : Activity() {
     private lateinit var prefs: Prefs
@@ -90,6 +91,10 @@ class MainActivity : Activity() {
             setOnClickListener { allow(isChecked) }
         })
         col.add(text("끄면 앱 설치 확인, 권한 허용 창, 비밀번호 칸을 Claude가 건드리지 않습니다. 결제와 금융 앱은 켜도 막습니다. 안드로이드가 내용을 숨기는 권한 창은 켜도 직접 눌러야 합니다.", 14f))
+
+        col.add(heading("6. 오답노트"))
+        col.add(text("Claude가 앱마다 잘못한 일과 다음에 할 일을 적어 둔 것입니다. 이 기기에만 저장되고, 적힌 대로 저절로 움직이지는 않습니다.", 14f))
+        col.add(button("오답노트 보기") { showNotes() })
         setContentView(scroll)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
@@ -168,6 +173,17 @@ class MainActivity : Activity() {
             .setMessage("지금 주소는 바로 못 쓰게 되고, Claude 커넥터에 새 주소를 다시 넣어야 합니다.")
             .setPositiveButton("새로 만들기") { _, _ -> prefs.newKey(); EyeService.now?.connectionChanged(); refresh() }
             .setNegativeButton("취소", null).show()
+    }
+
+    private fun showNotes() {
+        val notes = Notes({ prefs.notes }, { prefs.notes = it })
+        val body = notes.apps().joinToString("\n\n") { app ->
+            val name = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(app, 0)).toString() }.getOrDefault(app)
+            name + notes.of(app).joinToString("") { "\n$it" }
+        }
+        val box = AlertDialog.Builder(this).setTitle("오답노트").setMessage(body.ifEmpty { "아직 적은 것이 없습니다." }).setPositiveButton("닫기", null)
+        if (body.isNotEmpty()) box.setNegativeButton("모두 지우기") { _, _ -> notes.clear(); toast("지웠습니다.") }
+        box.show()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()

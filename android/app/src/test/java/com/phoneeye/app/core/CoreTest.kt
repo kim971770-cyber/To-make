@@ -91,7 +91,7 @@ class CoreTest {
         val log = ArrayList<String>(); var stop: String? = null; var refuse: String? = null
         override fun tap(x: Int, y: Int): String? { log += "tap $x,$y"; return refuse }
         override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): String? { log += "swipe"; return refuse }
-        override fun hold(finger: String, x: Int, y: Int, ms: Long): String? { log += "hold $finger $x,$y"; return refuse }
+        override fun hold(finger: String, x: Int, y: Int, ms: Long, from: Pair<Int, Int>?): String? { log += "hold $finger $x,$y" + (from?.let { " from ${it.first},${it.second}" } ?: ""); return refuse }
         override fun release(finger: String) { log += "release $finger" }
         override fun releaseAll() { log += "release all" }
         override fun mustStop() = stop
@@ -166,6 +166,48 @@ class CoreTest {
         assertEquals(listOf("hold steer 200,600", "release drift"), hands.log)
         hands.log.clear(); l.pass(Canvas().frame(at = 3))
         assertEquals(listOf("hold steer 1,600", "release drift"), hands.log)
+    }
+
+    @Test fun aHeldFingerIsNotTakenOverWhileThePictureIsTheSame() {
+        val l = loop("""[
+          {"when":{"type":"image","name":"coin"},"do":[{"type":"hold","finger":"stick","x":290,"y":500}],"cooldown_ms":0},
+          {"when":{"type":"always"},"do":[{"type":"hold","finger":"stick","x":213,"y":558}],"cooldown_ms":0}]""")
+        t = 1000; val same = Canvas().coin(300, 300).frame(at = 990)
+        repeat(4) { l.pass(same); t += 33 }
+        assertEquals(4, hands.log.size); assertTrue(hands.log.toString(), hands.log.all { "290,500" in it })
+    }
+
+    @Test fun aJoystickFingerLandsOnItsMiddle() {
+        val l = loop("""[{"when":{"type":"always"},"do":[{"type":"hold","finger":"stick","x":260,"y":540,"from":[213,558]}],"cooldown_ms":0}]""")
+        l.pass(Canvas().frame()); assertEquals(listOf("hold stick 260,540 from 213,558"), hands.log)
+        assertThrows(IllegalArgumentException::class.java) { loop("""[{"when":{"type":"always"},"do":[{"type":"hold","finger":"s","x":1,"y":1,"from":[2]}]}]""") }
+    }
+
+    @Test fun theReportTellsHowFarOffAColorWas() {
+        val l = loop("""[{"when":{"type":"color_area","region":{"x":0,"y":0,"w":100,"h":100},"color":"#ff0000","min_ratio":0.5},"do":[{"type":"tap","x":1,"y":1}]}]""")
+        l.pass(Canvas().box(0, 0, 100, 20, 0xff0000).frame()); l.pass(Canvas().frame(at = 1))
+        assertTrue(l.report(), l.report().contains("최고 0.2000/필요 0.5000"))
+    }
+
+    @Test fun mainColorsAreTheRealOnes() {
+        val c = Pixels.mainColors(Canvas().box(0, 0, 30, 30, 0x202020).box(0, 0, 30, 10, 0xffe000).frame(), Area(0, 0, 30, 30))
+        assertEquals(listOf(0x202020, 0xffe000), c.map { it.first }); assertEquals(1 / 3.0, c[1].second, 0.001)
+    }
+
+    @Test fun notesKeepMistakesPerApp() {
+        var stored = "broken"
+        val n = Notes({ stored }, { stored = it })
+        assertTrue(n.of("game").isEmpty())
+        n.add("game", "슛이  골대를 넘음", "짧게 누르기"); n.add("game", "b", "c"); n.add("other", "x", "y")
+        assertEquals("[1] 잘못: 슛이 골대를 넘음 → 다음엔: 짧게 누르기", n.of("game")[0].toString())
+        n.change("game", 1, null, "상자 안에서만", again = true)
+        assertEquals("[1] 잘못: 슛이 골대를 넘음 → 다음엔: 상자 안에서만 (2번 틀림)", Notes({ stored }, {}).of("game")[0].toString())
+        n.remove("game", 1); assertEquals(listOf(2), n.of("game").map { it.id }); assertEquals(3, n.add("game", "d", "e").id)
+        n.remove("other", 1); assertEquals(listOf("game"), n.apps())
+        for (bad in listOf<() -> Any>({ n.add("game", " ", "x") }, { n.add("game", "x", "y".repeat(301)) }, { n.remove("game", 99) }, { n.change("game", 99, null, null, true) }))
+            assertThrows(IllegalArgumentException::class.java) { bad() }
+        repeat(Notes.MOST - 2) { n.add("game", "w", "b") }
+        assertThrows(IllegalArgumentException::class.java) { n.add("game", "w", "b") }
     }
 
     @Test fun badRulesAreExplained() {

@@ -19,6 +19,7 @@ import kotlin.math.abs
 
 class Tools(private val eye: EyeService) {
     private val prefs = Prefs(eye)
+    private val notes = Notes({ prefs.notes }, { prefs.notes = it })
     private val images = ConcurrentHashMap<String, Template>()
     @Volatile private var loop: RuleLoop? = null
     @Volatile private var hands: RuleHands? = null
@@ -44,6 +45,7 @@ class Tools(private val eye: EyeService) {
             "act" -> act(args)
             "replay" -> replay(args)
             "learn_image" -> learn(args)
+            "notes" -> notes(args)
             "rules_start" -> startRules(args)
             "rules_status" -> status(args)
             "rules_stop" -> { stopRules("Claude가 멈춤"); text(loop?.report() ?: "실행 중인 자동 반응이 없습니다.") }
@@ -243,7 +245,31 @@ class Tools(private val eye: EyeService) {
         return moving("$label 앱을 엶") {
             eye.startActivity(pm.getLaunchIntentForPackage(pkg)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             until(4000) { eye.reader.front() == pkg }
-        }
+        } + reminder(pkg)
+    }
+
+    // ---- the book of mistakes ----
+
+    private fun reminder(pkg: String?): String {
+        val n = pkg?.let { notes.of(it).size } ?: 0
+        return if (n == 0) "" else "\n이 앱의 오답노트가 ${n}개 있습니다. 시작하기 전에 notes 로 읽으세요."
+    }
+
+    private fun notes(a: JSONObject): JSONArray {
+        val app = a.optString("app").trim().ifEmpty { screen().pkg } ?: throw Refused("어떤 앱인지 알 수 없습니다. app 에 패키지 이름을 쓰세요.")
+        if (Guard.hidden(app)) throw Refused(Guard.whyHidden(app))
+        fun given(k: String) = if (a.has(k)) a.getString(k) else null
+        val did = try {
+            when (val what = a.optString("action", "read")) {
+                "read" -> ""
+                "add" -> "적음: " + notes.add(app, given("wrong").orEmpty(), given("better").orEmpty())
+                "change" -> "고침: " + notes.change(app, a.getInt("id"), given("wrong"), given("better"), a.optBoolean("again"))
+                "remove" -> "[${a.getInt("id")}] 지움".also { notes.remove(app, a.getInt("id")) }
+                else -> throw Refused("모르는 action: $what")
+            }
+        } catch (e: IllegalArgumentException) { throw Refused(e.message!!) }
+        val list = notes.of(app)
+        return text(listOf(did, "${name(app)} 오답노트 ${list.size}개").filter { it.isNotEmpty() }.joinToString("\n") + list.joinToString("") { "\n$it" })
     }
 
     private fun waitFor(a: JSONObject): String {
@@ -254,7 +280,8 @@ class Tools(private val eye: EyeService) {
             return "%.1f초 기다림".format(ms / 1000.0)
         }
         val limit = a.optLong("timeout_ms", 8000).coerceIn(100, 40_000).coerceAtMost(left)
-        val text = a.optString("text"); val gone = a.optString("gone")
+        val text = a.optString("text"); val gone = a.optString("gone"); val see = a.optString("see")
+        if (see.isNotEmpty()) return waitToSee(see, limit)
         fun there(t: String) = eye.reader.snapshot().elements.any { it.label.contains(t, true) }
         val start = SystemClock.uptimeMillis()
         val ok = when {
@@ -268,6 +295,22 @@ class Tools(private val eye: EyeService) {
         if (!ok && text.isEmpty() && gone.isEmpty()) return "화면이 계속 움직이는 중 ($took 기다림)"
         if (!ok) throw Refused("$took 동안 기다렸지만 '$what' 이(가) 되지 않았습니다.")
         return "$what ($took)"
+    }
+
+    /** Games draw their own buttons, so there is no text to wait for; a learned picture does instead. */
+    private fun waitToSee(name: String, limit: Long): String {
+        val t = images[name] ?: throw Refused("'$name' 그림을 배운 적이 없습니다. 아는 그림: ${images.keys.sorted().joinToString().ifEmpty { "없음" }}")
+        recording()
+        val start = SystemClock.uptimeMillis()
+        var best = 0.0; var at: Spot? = null; var last: Frame? = null
+        val ok = until(limit) {
+            val f = ScreenService.latest
+            if (f != null && f !== last) { last = f; at = t.find(f); best = maxOf(best, at?.score ?: 0.0) }
+            (at?.score ?: 0.0) >= 0.85
+        }
+        val took = "%.1f초".format((SystemClock.uptimeMillis() - start) / 1000.0)
+        if (!ok) throw Refused("$took 동안 '$name' 그림이 나타나지 않았습니다(최고 일치 %.2f, 필요 0.85).".format(best))
+        return "'$name' 그림이 (${at!!.x},${at!!.y})에 나타남 ($took)"
     }
 
     private fun until(ms: Long, done: () -> Boolean): Boolean {
@@ -296,7 +339,8 @@ class Tools(private val eye: EyeService) {
         block()
         val end = SystemClock.uptimeMillis()
         // Give the app a moment to start reacting before calling the screen still.
-        until(500) { (if (ScreenService.now != null) ScreenService.lastMove else eye.lastEvent) > start && SystemClock.uptimeMillis() - end > 100 }
+        // Games often answer late, so one that has not moved yet gets longer before that counts as nothing.
+        until(1500) { (if (ScreenService.now != null) ScreenService.lastMove else eye.lastEvent) > start && SystemClock.uptimeMillis() - end > 100 }
         val still = settle(2500)
         val live = ScreenService.latest?.let { Grid.of(it) }
         val changed = eye.reader.snapshot().signature() != before || frame != null && live != null && frame.diff(live) > ScreenService.STILL
@@ -338,7 +382,7 @@ class Tools(private val eye: EyeService) {
         // Show what was really cut out: the screen may have moved since Claude chose the spot.
         val px = ByteArray(area.w * area.h * 4)
         for (y in 0 until area.h) System.arraycopy(f.rgba, ((area.y + y) * f.w + area.x) * 4, px, y * area.w * 4, area.w * 4)
-        return text("'$name' 그림을 기억했습니다(${area.w}x${area.h}). 아래가 잘라낸 부분이니 맞는지 확인하세요. 앱이 꺼지면 잊습니다.")
+        return text("'$name' 그림을 기억했습니다(${area.w}x${area.h}). 아래가 잘라낸 부분이니 맞는지 확인하세요. 앱이 꺼지면 잊습니다.\n압축 전 실제 색: ${Pixels.mainColors(f, area).joinToString { (c, share) -> "#%06x %.1f%%".format(c, share * 100) }}")
             .put(picture(ScreenService.jpeg(Frame(area.w, area.h, px, f.at), 80)))
     }
 
@@ -364,7 +408,7 @@ class Tools(private val eye: EyeService) {
         thread(name = "rules") {
             try { l.run { if (ScreenService.now != null) ScreenService.latest else null } } finally { if (loop === l) ScreenService.fast = false }
         }
-        return text("${name(app)} 에서 자동 반응을 시작했습니다. rules_status 로 지켜보세요. 사용자는 볼륨 내리기로 언제든 멈출 수 있습니다.")
+        return text("${name(app)} 에서 자동 반응을 시작했습니다. rules_status 로 지켜보세요. 사용자는 볼륨 내리기로 언제든 멈출 수 있습니다." + reminder(app))
     }
 
     private inner class RuleHands(private val app: String?) : Hands {
@@ -458,9 +502,9 @@ class Tools(private val eye: EyeService) {
             return why ?: attempt { line(s.space, x1, y1, x2, y2, ms) }.also { touched = SystemClock.uptimeMillis() }
         }
 
-        override fun hold(finger: String, x: Int, y: Int, ms: Long): String? {
+        override fun hold(finger: String, x: Int, y: Int, ms: Long, from: Pair<Int, Int>?): String? {
             val space = Space.of(eye)
-            if (x !in 0 until space.w || y !in 0 until space.h) return "($x,$y)은(는) 화면 밖"
+            for ((px, py) in listOfNotNull(x to y, from)) if (px !in 0 until space.w || py !in 0 until space.h) return "($px,$py)은(는) 화면 밖"
             synchronized(landings) {
                 val l = landings[finger]
                 when {
@@ -471,10 +515,11 @@ class Tools(private val eye: EyeService) {
                     else -> {
                         if (!preparing) { preparing = true; checks.scheduleWithFixedDelay(::prepare, PREPARE, PREPARE, TimeUnit.MILLISECONDS) }
                         val s = prepared()
-                        s?.let { judge(it, x, y) }?.let { return it }
+                        val (dx, dy) = from ?: (x to y)
+                        s?.let { judge(it, dx, dy) }?.let { return it }
                         landings[finger] = Landing(x, y, ms)
                         val t = SystemClock.uptimeMillis()
-                        (if (s == null) checks else last).execute { land(finger, x, y, t, s) }
+                        (if (s == null) checks else last).execute { land(finger, dx, dy, t, s) }
                     }
                 }
             }
@@ -517,7 +562,7 @@ class Tools(private val eye: EyeService) {
         /** The relay gives up after 55 s. */
         private const val PATIENCE = 47_000L
         private val STEPS = setOf("tap", "swipe", "type_text", "key", "open_app", "wait")
-        private val WHILE_RUNNING = setOf("look", "replay", "rules_status", "rules_stop")
+        private val WHILE_RUNNING = setOf("look", "replay", "notes", "rules_status", "rules_stop")
 
         fun text(s: String): JSONArray = JSONArray().put(JSONObject().put("type", "text").put("text", s))
         private fun picture(jpeg: ByteArray): JSONObject =

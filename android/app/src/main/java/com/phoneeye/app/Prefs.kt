@@ -21,6 +21,11 @@ class Prefs(c: Context) {
         get() = p.getBoolean("consent", false)
         set(v) = p.edit().putBoolean("consent", v).apply()
 
+    /** The book of mistakes, as JSON. */
+    var notes: String
+        get() = p.getString("notes", "{}")!!
+        set(v) = p.edit().putString("notes", v).apply()
+
     /** Known only to this phone. Claude's address carries its hash. */
     val key: String
         get() = p.getString("key", null) ?: newKey()
