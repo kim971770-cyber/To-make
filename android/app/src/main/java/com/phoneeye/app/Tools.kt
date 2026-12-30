@@ -23,6 +23,7 @@ class Tools(private val eye: EyeService) {
     private val images = ConcurrentHashMap<String, Template>()
     @Volatile private var loop: RuleLoop? = null
     @Volatile private var hands: RuleHands? = null
+    private var runner: Thread? = null
 
     /** What Claude was last shown, to notice when it aims at something that has since changed. */
     private var shown: Snapshot? = null
@@ -393,7 +394,6 @@ class Tools(private val eye: EyeService) {
 
     @Synchronized private fun startRules(a: JSONObject): JSONArray {
         recording()
-        if (rulesRunning()) throw Refused("이미 실행 중입니다. rules_stop 으로 먼저 멈추세요.")
         val first = screen()
         val app = first.pkg
         guard(first, "")
@@ -403,12 +403,18 @@ class Tools(private val eye: EyeService) {
             RuleLoop(parser.rules(a.getJSONArray("rules")), a.optJSONObject("stop_when")?.let(parser::condition),
                 a.optLong("max_seconds", 60).coerceIn(1, 600) * 1000, images::get, h, SystemClock::uptimeMillis, Thread::sleep)
         } catch (e: IllegalArgumentException) { throw Refused("규칙이 잘못됐습니다. ${e.message}") }
+        // Wrong rules were refused above, so the old ones only end when the new ones can start.
+        val old = loop?.takeIf { it.ended == null }
+        val oldThread = runner
+        old?.handOver("새 규칙으로 바꿈")
         loop = l; hands = h
         ScreenService.fast = true
-        thread(name = "rules") {
+        runner = thread(name = "rules") {
+            // Two loops must not move the same fingers. A pass is short, but a rule may be waiting; its wait is cut off.
+            if (old != null) oldThread?.let { it.interrupt(); it.join(1000) }
             try { l.run { if (ScreenService.now != null) ScreenService.latest else null } } finally { if (loop === l) ScreenService.fast = false }
         }
-        return text("${name(app)} 에서 자동 반응을 시작했습니다. rules_status 로 지켜보세요. 사용자는 볼륨 내리기로 언제든 멈출 수 있습니다." + reminder(app))
+        return text("${name(app)} 에서 자동 반응을 ${if (old != null) "새 규칙으로 바꿨습니다. 누르고 있던 손가락은 떼지 않았습니다" else "시작했습니다"}. rules_status 로 지켜보세요. 사용자는 볼륨 내리기로 언제든 멈출 수 있습니다." + reminder(app))
     }
 
     private inner class RuleHands(private val app: String?) : Hands {
@@ -544,7 +550,8 @@ class Tools(private val eye: EyeService) {
         }
 
         override fun release(finger: String) = synchronized(landings) { landings[finger]?.ms = 0; eye.fingers.release(finger) }
-        override fun releaseAll() = synchronized(landings) { closed = true; checks.shutdownNow(); last.shutdown(); eye.fingers.releaseAll() }
+        override fun releaseAll() { handOver(); eye.fingers.releaseAll() }
+        override fun handOver() = synchronized(landings) { closed = true; checks.shutdownNow(); last.shutdown(); Unit }
 
         private fun attempt(block: () -> Unit): String? = try { block(); null } catch (e: Refused) { e.message }
     }
@@ -562,7 +569,7 @@ class Tools(private val eye: EyeService) {
         /** The relay gives up after 55 s. */
         private const val PATIENCE = 47_000L
         private val STEPS = setOf("tap", "swipe", "type_text", "key", "open_app", "wait")
-        private val WHILE_RUNNING = setOf("look", "replay", "notes", "rules_status", "rules_stop")
+        private val WHILE_RUNNING = setOf("look", "replay", "notes", "learn_image", "rules_start", "rules_status", "rules_stop")
 
         fun text(s: String): JSONArray = JSONArray().put(JSONObject().put("type", "text").put("text", s))
         private fun picture(jpeg: ByteArray): JSONObject =

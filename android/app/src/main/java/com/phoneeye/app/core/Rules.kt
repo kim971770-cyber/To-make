@@ -139,6 +139,8 @@ interface Hands {
     fun hold(finger: String, x: Int, y: Int, ms: Long, from: Pair<Int, Int>?): String?
     fun release(finger: String)
     fun releaseAll()
+    /** Ends this loop's touching but leaves its fingers down for the loop that takes over; a finger nobody renews lifts by itself. */
+    fun handOver()
     /** Non-null when the loop must end now, for example because another app is in front. */
     fun mustStop(): String?
 }
@@ -159,8 +161,15 @@ class RuleLoop(
     @Volatile private var slowest = 0L
     @Volatile var ended: String? = null; private set
 
+    @Volatile private var handedOver = false
+
     fun stop(why: String) {
         synchronized(this) { if (ended == null) { endedAt = now(); ended = why } }
+    }
+
+    /** Ends this loop for a new one that starts at once, so that games see no moment without fingers. */
+    fun handOver(why: String) {
+        synchronized(this) { if (ended == null) { handedOver = true; endedAt = now(); ended = why } }
     }
 
     fun run(frames: () -> Frame?) {
@@ -176,7 +185,7 @@ class RuleLoop(
         } catch (e: Exception) {
             stop("오류: ${e.message}")
         } finally {
-            hands.releaseAll()
+            if (handedOver) hands.handOver() else hands.releaseAll()
         }
     }
 

@@ -94,6 +94,7 @@ class CoreTest {
         override fun hold(finger: String, x: Int, y: Int, ms: Long, from: Pair<Int, Int>?): String? { log += "hold $finger $x,$y" + (from?.let { " from ${it.first},${it.second}" } ?: ""); return refuse }
         override fun release(finger: String) { log += "release $finger" }
         override fun releaseAll() { log += "release all" }
+        override fun handOver() { log += "hand over" }
         override fun mustStop() = stop
     }
     private var t = 0L
@@ -102,6 +103,17 @@ class CoreTest {
     private fun loop(rules: String, stop: String? = null, maxMs: Long = 60_000): RuleLoop {
         val p = RuleParser(setOf("coin"))
         return RuleLoop(p.rules(JSONArray(rules)), stop?.let { p.condition(JSONObject(it)) }, maxMs, { coin }, hands, { t }, { t += it })
+    }
+
+    @Test fun newRulesTakeOverWithoutLiftingTheFingers() {
+        val rules = """[{"when":{"type":"always"},"do":[{"type":"hold","finger":"stick","x":330,"y":558}],"cooldown_ms":0}]"""
+        val first = loop(rules)
+        var n = 0
+        first.run { if (++n == 3) first.handOver("새 규칙으로 바꿈"); Canvas().frame() }
+        assertEquals("hand over", hands.log.last()); assertFalse("release all" in hands.log)
+        val second = loop(rules); n = 0
+        second.run { if (++n == 2) second.stop("끝"); Canvas().frame() }
+        assertEquals("release all", hands.log.last())
     }
 
     @Test fun tapsTheCoinWhereverItIsAndHonoursCooldown() {
