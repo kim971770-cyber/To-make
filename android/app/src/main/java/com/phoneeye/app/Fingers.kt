@@ -80,7 +80,8 @@ class Fingers(private val service: AccessibilityService, private val callbacks: 
         for (f in down.values) {
             if (t >= f.until) f.lift = true
             if (f.lift || f.stroke == null) touched = t + PIECE
-            val part = if (f.arrive <= t + PIECE) 1f else PIECE.toFloat() / (f.arrive - t)
+            // A game reads touches once per frame. A finger that lands and slides within one frame seems to land where the slide ended.
+            val part = if (f.stroke == null && !f.lift) 0f else if (f.arrive <= t + PIECE) 1f else PIECE.toFloat() / (f.arrive - t)
             // Whole pixels: the next piece must start exactly where Android thinks this one ended.
             var nx = (f.x + (f.toX - f.x) * part).roundToInt().toFloat()
             val ny = (f.y + (f.toY - f.y) * part).roundToInt().toFloat()

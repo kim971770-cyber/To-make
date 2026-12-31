@@ -100,9 +100,12 @@ class EyeService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** One finger along a line, in real pixels. Null when done, else why not. */
-    fun finger(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): String? {
-        if (fingers.busy) return if (fingers.line(x1, y1, x2, y2, ms)) null else "다른 손가락을 누르고 있던 중에 끊겼습니다." // a gesture of its own would lift the held ones
+    /**
+     * One finger along a line, in real pixels. Null when done, else why not.
+     * [among]: held fingers may come down meanwhile. Android cancels a running gesture when the same app sends another, so all must go through [fingers].
+     */
+    fun finger(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long, among: Boolean = false): String? {
+        if (among || fingers.busy) return if (fingers.line(x1, y1, x2, y2, ms)) null else "다른 손가락을 누르고 있던 중에 끊겼습니다." // a gesture of its own would lift the held ones
         val path = Path().apply { moveTo(x1, y1); if (x1 != x2 || y1 != y2) lineTo(x2, y2) }
         val done = CountDownLatch(1)
         var ok = false

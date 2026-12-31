@@ -168,9 +168,9 @@ class Tools(private val eye: EyeService) {
         return moving("($x,$y) 누름") { touch(now.space, x, y, long) }
     }
 
-    private fun touch(s: Space, x: Int, y: Int, long: Boolean) {
+    private fun touch(s: Space, x: Int, y: Int, long: Boolean, among: Boolean = false) {
         val rx = s.realX(x); val ry = s.realY(y)
-        eye.finger(rx, ry, rx, ry, if (long) 700 else 60)?.let { throw Refused("누르기가 취소됐습니다. $it") }
+        eye.finger(rx, ry, rx, ry, if (long) 700 else 60, among)?.let { throw Refused("누르기가 취소됐습니다. $it") }
     }
 
     private fun find(now: Snapshot, text: String): Element {
@@ -204,9 +204,9 @@ class Tools(private val eye: EyeService) {
         line(s.space, p[0], p[1], p[2], p[3], ms)
     }
 
-    private fun line(s: Space, x1: Int, y1: Int, x2: Int, y2: Int, ms: Long) {
+    private fun line(s: Space, x1: Int, y1: Int, x2: Int, y2: Int, ms: Long, among: Boolean = false) {
         if (listOf(x1, x2).any { it !in 0 until s.w } || listOf(y1, y2).any { it !in 0 until s.h }) throw Refused("화면 밖으로는 밀 수 없습니다. 화면은 ${s.w}x${s.h} 입니다.")
-        eye.finger(s.realX(x1), s.realY(y1), s.realX(x2), s.realY(y2), ms)?.let { throw Refused("밀기가 취소됐습니다. $it") }
+        eye.finger(s.realX(x1), s.realY(y1), s.realX(x2), s.realY(y2), ms, among)?.let { throw Refused("밀기가 취소됐습니다. $it") }
     }
 
     private fun type(a: JSONObject): String {
@@ -500,12 +500,12 @@ class Tools(private val eye: EyeService) {
 
         override fun tap(x: Int, y: Int): String? {
             val (s, why) = check(x, y)
-            return why ?: attempt { touch(s.space, x, y, false) }.also { touched = SystemClock.uptimeMillis() }
+            return why ?: attempt { touch(s.space, x, y, false, among = true) }.also { touched = SystemClock.uptimeMillis() }
         }
 
         override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): String? {
             val (s, why) = check(x1, y1)
-            return why ?: attempt { line(s.space, x1, y1, x2, y2, ms) }.also { touched = SystemClock.uptimeMillis() }
+            return why ?: attempt { line(s.space, x1, y1, x2, y2, ms, among = true) }.also { touched = SystemClock.uptimeMillis() }
         }
 
         override fun hold(finger: String, x: Int, y: Int, ms: Long, from: Pair<Int, Int>?): String? {
